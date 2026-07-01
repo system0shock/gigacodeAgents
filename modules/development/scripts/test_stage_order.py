@@ -16,11 +16,20 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATES_DIR = os.path.join(ROOT, ".gigacode", "hooks", "gates")
+HOOKS_DIR = os.path.join(ROOT, ".gigacode", "hooks")
 PASSED = 0
 
 
 def load_gate(name):
     path = os.path.join(GATES_DIR, name + ".py")
+    spec = importlib.util.spec_from_file_location("test_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_hook(name):
+    path = os.path.join(HOOKS_DIR, name + ".py")
     spec = importlib.util.spec_from_file_location("test_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -511,6 +520,39 @@ def test_confirm_records_marker():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_write_approval_api():
+    """write_approval() is the single write point for approval markers.
+    Tests the API directly (not the CLI subprocess)."""
+    confirm = load_hook("confirm")
+    tmp = make_root(stages_obj=FULL_STAGES)
+    try:
+        with root_at(tmp):
+            # test: marker written with correct fields
+            rel = confirm.write_approval("intake", "demo", via="observer")
+            marker = os.path.join(tmp, rel)
+            check("wa_marker_written", os.path.isfile(marker), rel)
+            with open(marker, encoding="utf-8") as h:
+                data = json.load(h)
+            check("wa_fields", data["stage"] == "intake" and data["slug"] == "demo", data)
+            check("wa_via", data["via"] == "observer", data)
+
+            # test: bad slug raises ValueError
+            try:
+                confirm.write_approval("intake", "../evil", via="cli")
+                check("wa_bad_slug_raises", False, "expected ValueError")
+            except ValueError:
+                check("wa_bad_slug_raises", True)
+
+            # test: bad stage raises ValueError
+            try:
+                confirm.write_approval("in take", "demo")
+                check("wa_bad_stage_raises", False, "expected ValueError")
+            except ValueError:
+                check("wa_bad_stage_raises", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # Stop-invariant: channel-independent enforcement from the working tree (closes
 # the shell-channel bypass + source-ordering, found live on petclinic).
 STOP_STAGES = {
@@ -613,6 +655,7 @@ def main():
     test_live_stages_deferral()
     test_confirm_is_agent_blocked()
     test_confirm_records_marker()
+    test_write_approval_api()
     print(f"\nAll {PASSED} stage_order checks passed")
 
 
