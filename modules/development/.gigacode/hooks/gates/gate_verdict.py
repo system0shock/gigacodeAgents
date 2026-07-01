@@ -11,8 +11,10 @@ the router process, so there is no tool call for the agent to fake.
 Runs at Stop, like gate_build: for each task dir with an uncommitted change and an
 existing openspec change (tasks.md = we are at/after verify), it runs the test
 command and writes the verdict. Returns allow — it produces, it does not block;
-the delivery verdict_pass predicate does the gating. With no test command or no
-active task it is a silent no-op (writes nothing).
+the delivery verdict_pass predicate does the gating. With no active task (or no
+openspec change yet) it is a silent no-op; with an active change but no
+configured test command it writes an explicit fail verdict naming the missing
+test.command.
 
 risk fields are mechanical (from diff/journal). Some depend on not-yet-built
 pieces and carry a documented v1 default: out_of_contract_files=null (WI-7
