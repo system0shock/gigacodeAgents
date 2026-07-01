@@ -164,7 +164,20 @@ def run(event):
     test_cfg = qg.get("test") if isinstance(qg.get("test"), dict) else {}
     test_cmd = (test_cfg.get("command") or "").strip()
     if not test_cmd:
-        return {"decision": "allow"}  # no mechanical pass signal: no verdict (WI-1 wires it)
+        # No mechanical pass signal is possible. Leave an explicit fail verdict
+        # (only once a change exists) so the delivery stop names the real
+        # blocker instead of silently never opening.
+        for slug in _active_slugs():
+            tasks = os.path.join(_lib.root(), "openspec", "changes", slug, "tasks.md")
+            if os.path.isfile(tasks):
+                _write_verdict(slug, {
+                    "stage": "verify", "result": "fail",
+                    "risk": compute_risk(slug, event),
+                    "findings": ["test.command is not configured in "
+                                 ".gigacode/quality-gates.json; a real test command "
+                                 "is required for a passing verdict - delivery stays "
+                                 "closed until a human sets it"]})
+        return {"decision": "allow"}
     timeout = test_cfg.get("timeout_seconds", 600)
     timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
     timeout = min(int(timeout), VERDICT_TIMEOUT_CEILING)

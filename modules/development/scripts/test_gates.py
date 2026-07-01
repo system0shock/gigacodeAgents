@@ -169,6 +169,35 @@ def test_context_inject():
         check("ci_plain_prompt_silent", "additionalContext" not in result, result)
 
 
+def test_verdict_empty_command():
+    gate = load_gate("gate_verdict")
+    with fixture_root() as fix:
+        write_qg(fix, {"test": {"command": ""}})
+        os.makedirs(os.path.join(fix, "docs", "development", "demo"))
+        write_change(fix, "demo", complete=True)
+        gate._active_slugs = lambda: ["demo"]
+        gate.compute_risk = lambda slug, event: {}
+        result = gate.run({"hook_event_name": "Stop"})
+        check("verdict_empty_cmd_allow", result["decision"] == "allow", result)
+        vpath = os.path.join(fix, "docs", "development", "demo", "verdict.json")
+        check("verdict_empty_cmd_written", os.path.isfile(vpath), vpath)
+        with open(vpath, encoding="utf-8") as handle:
+            v = json.load(handle)
+        check("verdict_empty_cmd_fail", v["result"] == "fail", v)
+        check("verdict_empty_cmd_reason",
+              "test.command" in " ".join(v.get("findings", [])), v)
+
+def test_verdict_empty_command_no_change():
+    # без openspec-change (до плана) вердикт по-прежнему не пишется
+    gate = load_gate("gate_verdict")
+    with fixture_root() as fix:
+        write_qg(fix, {"test": {"command": ""}})
+        os.makedirs(os.path.join(fix, "docs", "development", "demo"))
+        gate._active_slugs = lambda: ["demo"]
+        gate.run({"hook_event_name": "Stop"})
+        vpath = os.path.join(fix, "docs", "development", "demo", "verdict.json")
+        check("verdict_empty_cmd_pre_plan_silent", not os.path.isfile(vpath), vpath)
+
 def write_change(root_dir, change_id, complete=True, valid=False):
     """OpenSpec change fixture. complete=False omits tasks.md and the delta."""
     base = os.path.join(root_dir, "openspec", "changes", change_id)
@@ -709,6 +738,8 @@ def main():
     test_existing_code()
     test_flow_integrity()
     test_validate_output()
+    test_verdict_empty_command()
+    test_verdict_empty_command_no_change()
     test_cyrillic()
     print(f"\nAll {PASSED} gate checks passed")
 
