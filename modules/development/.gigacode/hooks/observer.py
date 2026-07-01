@@ -13,12 +13,14 @@ Usage:
 """
 import argparse
 import glob
+import hmac
 import json
 import os
 import queue
 import re
 import sys
 import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -26,6 +28,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import projection  # WI-13: collect / read_decisions / read_from_offset / _read_json
 import _lib
+from confirm import write_approval  # Task 1: single approval write point
 
 CONTRACT = "wi15/1"
 
@@ -174,6 +177,20 @@ def _root():
     return _lib.root()
 
 
+def _journal_confirm(decision, stage, slug):
+    """Append a confirm_api record so PIN probing/approvals are visible in the
+    decisions journal (and thus in this very observer)."""
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": "confirm_api",
+           "decision": decision, "stage": stage, "slug": slug, "via": "observer"}
+    path = os.path.join(_root(), ".gigacode", "logs", "decisions.jsonl")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def _isfile(rel):
     return os.path.isfile(os.path.join(_root(), *rel.split("/")))
 
@@ -291,6 +308,8 @@ HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "observer.h
 class Observer:
     def __init__(self, slug=None):
         self.slug = slug
+        self.confirm_enabled = False  # set in make_server via --confirm
+        self.pin = None               # terminal-only secret; never sent to a GET
         self._clients = set()
         self._lock = threading.Lock()
 
@@ -367,6 +386,9 @@ def _make_handler(observer):
                 self.wfile.write(body)
             elif route == "/api/snapshot":
                 self._send_json(build_snapshot(self._slug()))
+            elif route == "/api/config":
+                self._send_json({"confirm_enabled": bool(observer.confirm_enabled),
+                                 "pin_required": observer.pin is not None})
             elif route == "/stream":
                 self._serve_stream(self._slug())
             elif route == "/doc":
@@ -389,6 +411,32 @@ def _make_handler(observer):
                 self.wfile.write(body)
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            route = self.path.split("?", 1)[0]
+            if not observer.confirm_enabled or route != "/api/confirm":
+                self.send_error(405)
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+            except (ValueError, json.JSONDecodeError):
+                self.send_error(400)
+                return
+            stage = str(data.get("stage") or "")
+            slug = str(data.get("slug") or "")
+            pin = str(data.get("pin") or "")
+            if observer.pin is not None and not hmac.compare_digest(pin, observer.pin):
+                _journal_confirm("denied", stage, slug)
+                self.send_error(403)
+                return
+            try:
+                marker = write_approval(stage, slug, via="observer")
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            _journal_confirm("approved", stage, slug)
+            self._send_json({"ok": True, "marker": marker})
 
         def _serve_stream(self, slug):
             self.send_response(200)
@@ -415,11 +463,13 @@ def _make_handler(observer):
     return Handler
 
 
-def make_server(port=8787, slug=None):
+def make_server(port=8787, slug=None, confirm=False, pin=None):
     """Build a ThreadingHTTPServer bound to 127.0.0.1 with a started broadcaster.
     The broadcaster runs as a daemon thread; its stop event is attached as
     httpd._broadcaster_stop."""
     observer = Observer(slug=slug)
+    observer.confirm_enabled = bool(confirm)
+    observer.pin = pin
     httpd = ThreadingHTTPServer(("127.0.0.1", port), _make_handler(observer))
     stop_event = threading.Event()
     httpd._broadcaster_stop = stop_event
@@ -427,8 +477,8 @@ def make_server(port=8787, slug=None):
     return httpd
 
 
-def serve(port=8787, slug=None):
-    httpd = make_server(port, slug)
+def serve(port=8787, slug=None, confirm=False, pin=None):
+    httpd = make_server(port, slug, confirm=confirm, pin=pin)
     host, real = httpd.server_address
     sys.stderr.write("observer on http://%s:%d  (Ctrl-C to stop)\n" % (host, real))
     try:
@@ -444,8 +494,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only GigaCode flow web observer.")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--slug", default=None)
+    parser.add_argument("--confirm", action="store_true",
+                        help="enable POST /api/confirm (human approval endpoint)")
+    parser.add_argument("--no-pin", action="store_true",
+                        help="with --confirm: skip the PIN (operator opt-out)")
     args = parser.parse_args(argv)
-    serve(args.port, args.slug)
+    pin = None
+    if args.confirm and not args.no_pin:
+        import secrets
+        pin = "%06d" % secrets.randbelow(1000000)
+        sys.stdout.write("confirm PIN: %s  (вводится в браузере; агенту не показывать)\n" % pin)
+    elif args.confirm:
+        sys.stdout.write("WARNING: --no-pin — POST /api/confirm без секрета; "
+                         "любой локальный процесс (включая агента) может подтверждать. "
+                         "Осознанный опт-аут оператора.\n")
+    serve(args.port, args.slug, confirm=args.confirm, pin=pin)
     return 0
 
 
