@@ -5,10 +5,39 @@ Primary enforcement mechanism (design revision 2026-06-10): ground the agent
 before generation. Never blocks."""
 import json
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+
+
+def serena_available():
+    """True when the declared Serena MCP command (`serena`) resolves on PATH.
+
+    If it does not, the MCP server (settings.json: mcpServers.serena) cannot
+    start, so no mcp__serena__* tool ever registers and every such call errors.
+    Weak models that were told to "prefer mcp__serena__find_symbol" then retry
+    the failing call forever instead of falling back. Detecting availability up
+    front lets us inject the right instruction. This mirrors the smoke-check
+    probe (`command -v serena`); it reports resolvability, not a live MCP
+    handshake — the honest, zero-dependency signal a hook can get."""
+    return shutil.which("serena") is not None
+
+
+def search_line():
+    """Existing-code search discipline, branched on Serena availability so the
+    coder never chases an absent tool."""
+    if serena_available():
+        return ("Before creating any function, class or module: search for an existing "
+                "implementation first (mcp__serena__find_symbol when available, else "
+                "rg / git grep). Reuse or extend matches; record the search result in "
+                "docs/development/<task-slug>/journal.md.")
+    return ("Serena MCP is NOT available this session — do not call mcp__serena__* "
+            "(if such a call errors, do not retry it). Before creating any function, "
+            "class or module, search for an existing implementation with rg / git grep. "
+            "Reuse or extend matches; record the search result in "
+            "docs/development/<task-slug>/journal.md.")
 
 # Rules injected at SessionStart. Project code/test conventions live in
 # code-style.md / testing.md (sample templates the team edits); a missing file is
@@ -50,14 +79,15 @@ def run(event):
         parts = [read_text(os.path.join(_lib.root(), "rules", rule)) for rule in RULE_FILES]
         parts.append(read_text(os.path.join(_lib.root(), MODULE_MAP)))
         parts.append(changes_line())
+        # Warn the main session when Serena is down so it does not chase an
+        # absent tool (the rules text still mentions it as the accelerator).
+        if not serena_available():
+            parts.append(search_line())
         return {"decision": "allow",
                 "additionalContext": "\n\n".join(part for part in parts if part)}
     if name == "SubagentStart":
         parts = [
-            "Before creating any function, class or module: search for an existing "
-            "implementation first (mcp__serena__find_symbol when available, else "
-            "rg / git grep). Reuse or extend matches; record the search result in "
-            "docs/development/<task-slug>/journal.md.",
+            search_line(),
         ]
         parts.extend(read_text(os.path.join(_lib.root(), "rules", rule))
                      for rule in CODER_RULE_FILES)

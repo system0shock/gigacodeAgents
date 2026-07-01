@@ -10,7 +10,9 @@ approvalMode: plan
 ## Pre-Edit: Search for Existing Code
 
 Before creating any new symbol or file, call `mcp__serena__find_symbol` with the
-intended symbol name. If Serena is unavailable, run:
+intended symbol name. If Serena is unavailable — or a `mcp__serena__*` call
+returns an error / the tool is not registered — do **not** retry it; switch to
+`rg` for the rest of the run:
 
     rg -n "def <name>|class <Name>" --type-add 'code:*.{py,ts,js,go,java,rs,rb,cs}' -t code
 

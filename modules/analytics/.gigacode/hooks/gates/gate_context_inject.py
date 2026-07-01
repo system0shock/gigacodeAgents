@@ -4,6 +4,7 @@
 Primary enforcement mechanism: ground the agent before generation. Never blocks."""
 import json
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11,6 +12,32 @@ import _lib
 
 RULE_FILES = ["reverse-analysis.md", "openspec.md"]
 MODULE_MAP = os.path.join(".gigacode", "context", "module-map.md")
+
+
+def serena_available():
+    """True when the declared Serena MCP command (`serena`) resolves on PATH.
+
+    If it does not, the MCP server (settings.json: mcpServers.serena) cannot
+    start, so no mcp__serena__* tool ever registers and every such call errors.
+    Weak models that were told to "prefer mcp__serena__find_symbol" then retry
+    the failing call forever instead of falling back. Detecting availability up
+    front lets us inject the right instruction. This mirrors the smoke-check
+    probe (`command -v serena`); it reports resolvability, not a live MCP
+    handshake — the honest, zero-dependency signal a hook can get."""
+    return shutil.which("serena") is not None
+
+
+def search_line():
+    """Search-discipline instruction, branched on Serena availability so the
+    agent never chases an absent tool."""
+    if serena_available():
+        return ("Перед любым утверждением о поведении кода: найди подтверждение "
+                "(mcp__serena__find_symbol когда доступен, иначе rg / git grep) и "
+                "зафиксируй путь и символ в docs/features/<feature>/journal.md.")
+    return ("Serena MCP в этой сессии НЕДОСТУПНА — не вызывай mcp__serena__* "
+            "(если такой вызов всё же вернул ошибку, не повторяй его). Для "
+            "подтверждения поведения кода используй rg / git grep и зафиксируй "
+            "путь и символ в docs/features/<feature>/journal.md.")
 
 
 def read_text(path):
@@ -44,13 +71,15 @@ def run(event):
         parts = [read_text(os.path.join(_lib.root(), "rules", rule)) for rule in RULE_FILES]
         parts.append(read_text(os.path.join(_lib.root(), MODULE_MAP)))
         parts.append(specs_line())
+        # Warn the main session when Serena is down so it does not chase an
+        # absent tool (the rules text still mentions it as the accelerator).
+        if not serena_available():
+            parts.append(search_line())
         return {"decision": "allow",
                 "additionalContext": "\n\n".join(part for part in parts if part)}
     if name == "SubagentStart":
         parts = [
-            "Перед любым утверждением о поведении кода: найди подтверждение "
-            "(mcp__serena__find_symbol когда доступен, иначе rg / git grep) и "
-            "зафиксируй путь и символ в docs/features/<feature>/journal.md.",
+            search_line(),
             read_text(os.path.join(_lib.root(), MODULE_MAP)),
             specs_line(),
         ]

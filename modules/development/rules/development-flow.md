@@ -44,7 +44,9 @@ When Serena MCP is available (`mcp__serena__find_symbol` tool is present):
 3. Record the search result (found / not found / Serena unavailable) in
    `docs/development/<task-slug>/journal.md`.
 
-When Serena is unavailable:
+When Serena is unavailable — including when a `mcp__serena__*` call returns an
+error or the tool is not registered:
+- Treat Serena as absent: do **not** retry the failing call.
 - Fall back to `rg` symbol search as documented in the `development-flow` skill.
 - Record that Serena was unavailable in `journal.md`.
 

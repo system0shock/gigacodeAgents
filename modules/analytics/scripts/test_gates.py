@@ -325,8 +325,22 @@ def test_context_inject():
         os.makedirs(os.path.join(tmp, "openspec", "specs", "cap-a"))
         ctx2 = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
         check("ci_session_caps_listed", "cap-a" in ctx2, ctx2[-200:])
+        # Serena available: keep the "prefer find_symbol" acceleration.
+        gate.serena_available = lambda: True
         sub = gate.run({"hook_event_name": "SubagentStart", "agent_type": "documentation"})
         check("ci_subagent_search", "find_symbol" in sub.get("additionalContext", ""))
+        # Serena UNAVAILABLE (MCP server not started): the subagent must be told to
+        # go straight to rg and NOT to call/retry mcp__serena__* — this is what
+        # kept weak models looping on a failing tool call.
+        gate.serena_available = lambda: False
+        subd = gate.run({"hook_event_name": "SubagentStart",
+                         "agent_type": "documentation"}).get("additionalContext", "")
+        check("ci_subagent_no_serena_rg", "rg" in subd and "не вызывай mcp__serena__" in subd, subd[:400])
+        check("ci_subagent_no_serena_nopref", "find_symbol" not in subd, subd[:400])
+        # main session is warned too, so it does not chase an absent Serena
+        sess_d = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
+        check("ci_session_no_serena_warn", "НЕДОСТУПНА" in sess_d, sess_d[-400:])
+        gate.serena_available = lambda: True
         cmd = gate.run({"hook_event_name": "UserPromptSubmit", "prompt": "/reverse-analysis card"})
         check("ci_command_bootstrap", "bootstrap" in cmd.get("additionalContext", "").lower())
         other = gate.run({"hook_event_name": "UserPromptSubmit", "prompt": "привет"})
