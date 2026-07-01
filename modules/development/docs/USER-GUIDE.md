@@ -184,8 +184,8 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 | `gate_existing_code` | перед созданием нового файла | **advisory**: «похожий символ/Kafka-топик уже есть в X» |
 | `gate_context_inject` | старт сессии / субагента, запрос | инъекция правил, карты модулей, активных changes |
 | `preflight_check` | отправка запроса | **блок** пустой/невалидной dev-задачи |
-| `gate_stage_order` | перед записью файла | **блок**: запись артефакта следующей стадии до выполнения условия входа (intake_complete, approval, verdict) |
-| `gate_scope_guard` | перед записью файла | **ask**: code-файл вне замороженного `scope_globs`; **блок**: правка подтверждённого `contract.json` |
+| `gate_stage_order` | перед записью файла, завершение | **блок**: запись артефакта следующей стадии до выполнения условия входа (intake_complete, approval, verdict); **блок**: правка замороженного `contract.json` после подтверждения (frozen_after) |
+| `gate_scope_guard` | перед записью файла | **ask**: code-файл вне замороженного `scope_globs` |
 | `gate_verdict` | завершение | пишет машинный `verdict.json` из exit-кода `test.command` (не блокирует сам — блокирует stage_order на delivery) |
 | `gate_integrity` | завершение | **блок** при расхождении `.gigacode/**` с манифестом целостности (fail-open, пока манифест не создан) |
 
