@@ -293,6 +293,11 @@ openspec, language-policy) и карту модулей. git-safety в конт�
 запись кода вне scope требует явного подтверждения (overshoot-ask), а сам
 `contract.json` заморожен.
 
+Подтверждать можно не только командой во втором терминале, но и кнопкой в
+обсервере: `python .gigacode/hooks/observer.py --confirm` (PIN печатается в
+терминале обсервера; в браузере вводится один раз за сессию). Детали — в
+QUICK_START, раздел «Обсервер».
+
 **4. План (plan-only).** Готовится OpenSpec-change в `openspec/changes/<id>/`:
 зачем, дизайн, чеклист задач, дельты требований. Спека проходит
 `openspec validate --strict`. На этом этапе кода ещё нет.
