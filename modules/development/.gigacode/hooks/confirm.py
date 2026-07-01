@@ -15,7 +15,34 @@ import time
 
 ROOT = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-APPROVALS = os.path.join(ROOT, ".gigacode", "approvals")
+
+
+def _root():
+    return os.environ.get("GIGACODE_ROOT") or ROOT
+
+
+def write_approval(stage, slug, via="cli"):
+    """Validate stage/slug and write approvals/<slug>/<stage>.ok.
+
+    Returns the marker path relative to the root. Raises ValueError on
+    invalid input. The single write point for approvals: the CLI below and
+    the observer confirm endpoint both call it."""
+    if not stage.isidentifier() and not stage.replace("-", "").isalnum():
+        raise ValueError("invalid stage name")
+    if not slug.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("invalid slug")
+    root = _root()
+    out_dir = os.path.join(root, ".gigacode", "approvals", slug)
+    os.makedirs(out_dir, exist_ok=True)
+    marker = os.path.join(out_dir, stage + ".ok")
+    with open(marker, "w", encoding="utf-8") as handle:
+        json.dump({"stage": stage, "slug": slug,
+                   "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "by": os.environ.get("USER")
+                   or os.environ.get("USERNAME", "unknown"),
+                   "via": via},
+                  handle, ensure_ascii=False)
+    return os.path.relpath(marker, root)
 
 
 def main(argv):
@@ -23,23 +50,12 @@ def main(argv):
         sys.stderr.write("usage: confirm.py <stage> <slug>\n")
         return 2
     stage, slug = argv
-    if not stage.isidentifier() and not stage.replace("-", "").isalnum():
-        sys.stderr.write("invalid stage name\n")
+    try:
+        rel = write_approval(stage, slug, via="cli")
+    except ValueError as exc:
+        sys.stderr.write(str(exc) + "\n")
         return 2
-    if not slug.replace("-", "").replace("_", "").isalnum():
-        sys.stderr.write("invalid slug\n")
-        return 2
-    out_dir = os.path.join(APPROVALS, slug)
-    os.makedirs(out_dir, exist_ok=True)
-    marker = os.path.join(out_dir, stage + ".ok")
-    with open(marker, "w", encoding="utf-8") as handle:
-        json.dump({"stage": stage, "slug": slug,
-                   "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                   "by": os.environ.get("USER")
-                   or os.environ.get("USERNAME", "unknown")},
-                  handle, ensure_ascii=False)
-    sys.stdout.write("approved: %s / %s -> %s\n"
-                     % (stage, slug, os.path.relpath(marker, ROOT)))
+    sys.stdout.write("approved: %s / %s -> %s\n" % (stage, slug, rel))
     return 0
 
 
