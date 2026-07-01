@@ -156,6 +156,11 @@ if ($LASTEXITCODE -ne 0) {
   throw "gate tests failed"
 }
 
+python scripts/test_prompt_consistency.py
+if ($LASTEXITCODE -ne 0) {
+  throw "prompt consistency failed"
+}
+
 python scripts/test_stage_order.py
 if ($LASTEXITCODE -ne 0) {
   throw "stage-order tests failed"

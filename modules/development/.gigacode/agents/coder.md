@@ -14,7 +14,7 @@ intended symbol name. If Serena is unavailable — or a `mcp__serena__*` call
 returns an error / the tool is not registered — do **not** retry it; switch to
 `rg` for the rest of the run:
 
-    rg -n "def <name>|class <Name>" --type-add 'code:*.{py,ts,js,go,java,rs,rb,cs}' -t code
+    rg -n "def <name>|class <Name>|fun <name>|function <name>" --type-add 'code:*.{py,ts,js,go,java,kt,kts,rs,rb,cs}' -t code
 
 If a match is found, read and reuse the existing implementation instead of writing a
 duplicate. Record the finding (found or not found) in `docs/development/<task-slug>/journal.md`.

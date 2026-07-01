@@ -78,7 +78,7 @@ mcp__serena__find_symbol(name_or_pattern="<SymbolName>")
 If Serena is unavailable, use `rg` to search by symbol name across the repository:
 
 ```bash
-rg -n "def <symbol_name>|class <SymbolName>|function <symbolName>" --type-add 'code:*.{py,ts,js,go,java,rs,rb,cs}' -t code
+rg -n "def <name>|class <Name>|fun <name>|function <name>" --type-add 'code:*.{py,ts,js,go,java,kt,kts,rs,rb,cs}' -t code
 ```
 
 If a matching symbol is found:
