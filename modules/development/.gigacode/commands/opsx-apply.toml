@@ -3,6 +3,21 @@ description = "Implement tasks from an OpenSpec change (Experimental)"
 prompt = """
 Implement tasks from an OpenSpec change.
 
+## GigaCode staged flow (project adaptation)
+
+В этом репозитории поверх openspec действует enforced staged flow — он главнее
+«fluid»-формулировок ниже:
+
+- Правки кода — только в рамках замороженного scope
+  (`docs/development/<slug>/contract.json`): запись вне `scope_globs` даст ask —
+  подтверждай расширение явно; сам `contract.json` после подтверждения не правь.
+- Перед созданием любого нового символа/файла — Search Before Create
+  (Serena `find_symbol`, при недоступности — `rg`), как в скилле
+  `development-flow`.
+- Переходы стадий энфорсятся гейтами: не пиши артефакты следующей стадии до
+  выполнения её условия входа (`.gigacode/stages.json`). `pr-summary.md` — только
+  после машинного `verdict.json: pass`.
+
 **Input**: Optionally specify a change name (e.g., `/opsx:apply add-auth`). If omitted, check if it can be inferred from conversation context. If vague or ambiguous you MUST prompt for available changes.
 
 **Steps**
@@ -143,10 +158,10 @@ What would you like to do?
 - Pause on errors, blockers, or unclear requirements - don't guess
 - Use contextFiles from CLI output, don't assume specific file names
 
-**Fluid Workflow Integration**
+**Artifact Updates During Implementation**
 
-This skill supports the "actions on a change" model:
-
-- **Can be invoked anytime**: Before all artifacts are done (if tasks exist), after partial implementation, interleaved with other actions
-- **Allows artifact updates**: If implementation reveals design issues, suggest updating artifacts - not phase-locked, work fluidly
+- Если реализация вскрыла проблему дизайна — предложи обновить артефакты change
+  (proposal/design/tasks). Порядок стадий и замороженный `contract.json` при
+  этом остаются enforced: расширение scope — только через явное подтверждение
+  человека.
 """
