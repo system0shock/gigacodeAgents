@@ -165,7 +165,7 @@ Authoritative specifications use OpenSpec under `openspec/` (see
 
 Human-facing run notes remain Markdown under `docs/development/<task-slug>/`:
 
-- `journal.md` — context, impact map, plan, and implementation notes
+- `journal.md` — context, impact map, link to the OpenSpec change plan, and implementation notes
 - `verification.md` — commands run, evidence, skipped checks
 - `pr-summary.md` — reviewer-facing summary
 
