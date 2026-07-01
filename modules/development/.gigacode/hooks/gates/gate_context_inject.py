@@ -42,7 +42,8 @@ def search_line():
 # Rules injected at SessionStart. Project code/test conventions live in
 # code-style.md / testing.md (sample templates the team edits); a missing file is
 # read as "" and dropped, so trimming this list never breaks the gate.
-RULE_FILES = ["development-flow.md", "code-style.md", "testing.md", "openspec.md"]
+RULE_FILES = ["development-flow.md", "code-style.md", "testing.md", "openspec.md",
+              "language-policy.md"]
 # The coder subagent writes code in a fresh context, so it is grounded in the
 # code/test conventions directly (the design's "inject rules" for SubagentStart).
 CODER_RULE_FILES = ["code-style.md", "testing.md"]

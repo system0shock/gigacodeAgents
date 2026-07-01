@@ -37,7 +37,7 @@ def make_fixture():
     """Temp template root: rules/, openspec/changes/, .gigacode/logs/."""
     tmp = tempfile.mkdtemp(prefix="gates-test-")
     os.makedirs(os.path.join(tmp, "rules"))
-    for rule in ("development-flow.md", "code-style.md", "testing.md", "openspec.md"):
+    for rule in ("development-flow.md", "code-style.md", "testing.md", "openspec.md", "language-policy.md"):
         shutil.copy(os.path.join(ROOT, "rules", rule), os.path.join(tmp, "rules"))
     os.makedirs(os.path.join(tmp, "openspec", "changes", "archive"))
     src_config = os.path.join(ROOT, "openspec", "config.yaml")
@@ -130,6 +130,7 @@ def test_context_inject():
         # project code/test rule injection (the "задел": RULE_FILES extensibility)
         check("ci_session_code_rules", "Code Style Rules" in ctx, ctx[:400])
         check("ci_session_test_rules", "Testing Rules" in ctx, ctx[:400])
+        check("ci_session_language_policy", "Language Policy" in ctx, ctx[:600])
         check("ci_session_module_map", "Module Map" in ctx, ctx[-400:])
         check("ci_session_changes", "add-sample" in ctx, ctx[-200:])
 
