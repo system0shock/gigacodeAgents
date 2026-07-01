@@ -270,6 +270,16 @@ def test_html_zero_external_assets():
     check("html_has_themes", "ultra-pink" in html and "localStorage" in html, "theme toggle missing")
 
 
+def test_html_confirm_ui():
+    with open(os.path.join(HOOKS_DIR, "observer.html"), "r", encoding="utf-8") as h:
+        html = h.read()
+    check("html_confirm_btn", 'id="btn-confirm"' in html)
+    check("html_copy_btn", 'id="btn-copy"' in html)
+    check("html_pin_input", 'id="pin-input"' in html)
+    check("html_config_fetch", "/api/confirm" in html and "/api/config" in html)
+    check("html_no_inline_onclick_confirm", "onclick=\"confirmNow" not in html)
+
+
 def _hash_tree(root):
     import hashlib
     digest = hashlib.sha256()
@@ -598,6 +608,7 @@ if __name__ == "__main__":
     test_server_routes()
     test_html_zero_external_assets()
     test_html_flow_zones()
+    test_html_confirm_ui()
     test_read_only_and_loopback()
     test_tasks_progress()
     test_documents()

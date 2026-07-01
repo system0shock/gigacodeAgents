@@ -52,6 +52,12 @@
   <div class="panel hidden" id="blockPanel" style="background:var(--badbg);border-color:var(--bad);">
     <span class="help" tabindex="0" data-tip="Текущий блокер: невыполненное условие входа в стадию. Команда снимает блок — подтверждение человеком вне сессии агента (сам агент не может: .gigacode защищён гейтом).">?</span>
     <div class="row"><span style="font-size:20px;">⛔</span><div style="flex:1;min-width:200px;"><div style="font-weight:500;color:var(--bad);" id="blockMsg"></div></div><code id="blockCmd"></code></div>
+    <div id="confirm-actions" style="display:none; margin-top:6px">
+      <button id="btn-copy" type="button" style="padding:4px 10px;border-radius:6px;background:var(--chip);color:var(--t1);border:0.5px solid var(--bd);cursor:pointer;font-size:12px;margin-right:6px;">Скопировать команду</button>
+      <button id="btn-confirm" type="button" style="display:none;padding:4px 10px;border-radius:6px;background:var(--infobg);color:var(--info);border:0.5px solid var(--info);cursor:pointer;font-size:12px;margin-right:6px;">Подтвердить</button>
+      <input id="pin-input" type="password" placeholder="PIN из терминала observer" style="display:none; width:14em;padding:4px 8px;border-radius:6px;background:var(--panel);color:var(--t1);border:0.5px solid var(--bd);font-family:var(--mono);font-size:12px;margin-right:6px;" maxlength="6" autocomplete="off">
+      <span id="confirm-msg" style="color:var(--t2);font-size:12px;"></span>
+    </div>
   </div>
 
   <div class="panel">
@@ -188,6 +194,7 @@
     byId("blockMsg").innerHTML = "Заблокировано: стадия <b>"+esc(b.stage)+"</b> ждёт: <b style=\"color:var(--warn)\">"+esc(humanize(b.unmet))+"</b>";
     var c = byId("blockCmd");
     if(b.command){ c.style.display=""; c.textContent = b.command; } else { c.style.display="none"; }
+    renderConfirmActions(b);
   }
 
   function tile(label, value, sub){
@@ -414,6 +421,76 @@
     hdr.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); tog(); } });
     apply();
   })();
+
+  // --- confirm actions ---
+  var CONFIRM_CFG = {confirm_enabled: false, pin_required: true};
+  var LAST_BLOCKER = null;
+  fetch('/api/config').then(function(r){ return r.json(); })
+    .then(function(c){ CONFIRM_CFG = c; if(LAST_BLOCKER) renderConfirmActions(LAST_BLOCKER); })
+    .catch(function(){});
+
+  function parseConfirmCmd(cmd){
+    var m = /confirm\.py\s+(\S+)\s+(\S+)\s*$/.exec(cmd || '');
+    return m ? {stage: m[1], slug: m[2]} : null;
+  }
+
+  function renderConfirmActions(b){
+    LAST_BLOCKER = b;
+    var box = byId('confirm-actions');
+    var btn = byId('btn-confirm');
+    var parsed = b && parseConfirmCmd(b.command);
+    box.style.display = parsed ? '' : 'none';
+    btn.style.display = (parsed && CONFIRM_CFG.confirm_enabled) ? '' : 'none';
+  }
+
+  function setConfirmMsg(text){
+    byId('confirm-msg').textContent = text;
+  }
+
+  function confirmNow(){
+    var parsed = LAST_BLOCKER && parseConfirmCmd(LAST_BLOCKER.command);
+    if (!parsed) return;
+    var pinEl = byId('pin-input');
+    var pin = sessionStorage.getItem('gc_confirm_pin') || pinEl.value || '';
+    if (CONFIRM_CFG.pin_required && !pin){
+      pinEl.style.display = '';
+      pinEl.focus();
+      setConfirmMsg('введите PIN из терминала observer');
+      return;
+    }
+    fetch('/api/confirm', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({stage: parsed.stage, slug: parsed.slug, pin: pin})
+    }).then(function(r){
+      if (r.status === 200){
+        sessionStorage.setItem('gc_confirm_pin', pin);
+        pinEl.style.display = 'none';
+        setConfirmMsg('подтверждено: ' + parsed.stage + ' / ' + parsed.slug);
+      } else if (r.status === 403){
+        sessionStorage.removeItem('gc_confirm_pin');
+        pinEl.style.display = '';
+        pinEl.value = '';
+        setConfirmMsg('неверный PIN');
+      } else {
+        setConfirmMsg('ошибка: HTTP ' + r.status);
+      }
+    }).catch(function(){ setConfirmMsg('сервер недоступен'); });
+  }
+
+  function copyConfirmCmd(){
+    var cmd = LAST_BLOCKER && LAST_BLOCKER.command;
+    if (!cmd) return;
+    navigator.clipboard.writeText(cmd).then(
+      function(){ setConfirmMsg('команда скопирована'); },
+      function(){ setConfirmMsg(cmd); });
+  }
+
+  byId('btn-confirm').addEventListener('click', confirmNow);
+  byId('btn-copy').addEventListener('click', copyConfirmCmd);
+  byId('pin-input').addEventListener('keydown', function(e){
+    if (e.key === 'Enter') confirmNow();
+  });
 
   // --- SSE ---
   function setLive(on){
