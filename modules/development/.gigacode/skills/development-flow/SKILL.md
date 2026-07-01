@@ -47,6 +47,13 @@ required-поля (`intake_complete`); в блок-сообщении переч
 `python .gigacode/hooks/confirm.py intake <slug>` (вне сессии агента) — только
 после этого contract разблокируется. Шаблон: `docs/templates/intake.json`.
 
+Slug — единый идентификатор задачи насквозь: `docs/development/<slug>/` **и**
+OpenSpec change (`openspec/changes/<slug>/`). Создавай change строго с этим id
+(`openspec new change "<slug>"` / `/opsx:propose <slug>`), а не именем,
+выведенным из описания: гейты резолвят approvals и вердикт по slug из пути —
+при расхождении plan-стадия останется заблокированной, а `verdict.json` не
+будет произведён.
+
 ## Required Context
 
 Before planning or editing:
@@ -102,26 +109,46 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
 
 ## Feature Flow
 
-1. Clarify feature goal, acceptance criteria, included scope, excluded scope, and constraints.
-2. Collect project context.
-3. Map impact.
-4. Write plan and verification strategy.
-5. Stop for clarification if scope or safety is unclear.
-6. In implement mode, edit only after git guard passes.
-7. Verify behavior.
-8. Write PR-ready notes.
+1. Интейк в главной сессии: определи slug, заполни
+   `docs/development/<slug>/intake.json` (`scope_intent`, `acceptance`,
+   `understanding`; см. «Объявленный intake»). Недостающие required-поля —
+   это твои вопросы пользователю.
+2. **СТОП (человек):** заверши ход и дождись
+   `python .gigacode/hooks/confirm.py intake <slug>` — запись `contract.json`
+   до этого заблокирована. Пока ждёшь, можно собирать контекст (`repo-context`)
+   и строить impact map в `journal.md`.
+3. Заморозь scope: `docs/development/<slug>/contract.json` (`scope_globs`,
+   `modules`; шаблон `docs/templates/contract.json`).
+4. **СТОП (человек):** дождись `confirm.py contract <slug>` — запись
+   `openspec/changes/<slug>/proposal.md` до этого заблокирована.
+5. Создай OpenSpec change **с id, равным slug** и доведи до
+   `openspec validate <slug> --strict`.
+6. В `plan-only` — на этом остановись: артефакты плана готовы.
+7. В `implement`: git safety → `coder` делает scoped-правки строго в
+   `scope_globs` (запись вне scope даст ask — подтверждай расширение явно).
+8. `verifier`: прогон настроенной `test.command`, evidence в `verification.md`.
+9. **СТОП (машина):** заверши ход — на Stop `gate_verdict` запустит
+   `test.command` и запишет `verdict.json`. `pr-summary.md` пиши только
+   следующим ходом и только при `result: "pass"`; при `fail` — чини причину
+   из `findings` и снова завершай ход.
 
 ## Bug Flow
 
-1. Clarify symptom, expected behavior, actual behavior, reproduction steps, affected environment, severity, and workarounds.
-2. Collect project context.
-3. Plan reproduction.
-4. Identify likely root cause.
-5. Write fix plan and regression strategy.
-6. Stop for clarification if reproduction or impact is unclear.
-7. In implement mode, edit only after git guard passes.
-8. Verify the regression fix first, then broader checks.
-9. Write PR-ready notes.
+1. Интейк в главной сессии: определи slug, заполни `intake.json`
+   (`repro`, `expected`, `actual`, `severity`, `understanding`).
+2. **СТОП (человек):** `confirm.py intake <slug>`. Пока ждёшь — контекст,
+   план воспроизведения, гипотеза root cause (в `journal.md`).
+3. Заморозь scope в `contract.json` (`scope_globs`, `modules`).
+4. **СТОП (человек):** `confirm.py contract <slug>`.
+5. OpenSpec change с id == slug; regression-стратегия в спеке;
+   `openspec validate <slug> --strict` зелёный.
+6. В `plan-only` — остановись.
+7. В `implement`: git safety → сначала регрессионный тест, воспроизводящий
+   баг, затем фикс (`coder`, в рамках scope).
+8. `verifier`: сначала регрессионный тест, затем широкие проверки; evidence
+   в `verification.md`.
+9. **СТОП (машина):** заверши ход — `gate_verdict` запишет `verdict.json`;
+   `pr-summary.md` — следующим ходом при `pass`.
 
 ## Specs and Output Files
 
@@ -168,8 +195,11 @@ Hook-гейты сопровождают весь цикл: контекст и�
 `/opsx:sync` / `/opsx:archive`, прямая правка всплывает человеку; после
 каждой записи файла запускаются линтер и advisory-эвристики; на Stop в момент
 готовности PR — strict-валидация changes и сборка. Команды настраиваются в
-`.gigacode/quality-gates.json`; ненастроенная команда = silent allow (без
-записи в журнал).
+`.gigacode/quality-gates.json`; ненастроенный
+lint/build = silent allow (без записи в журнал). Исключение — `test.command`:
+без него `gate_verdict` пишет `verdict.json` с `result: "fail"`
+(«test.command не настроен»), и delivery не открывается — попроси человека
+настроить команду.
 
 ## Явные остановки (enforced)
 
