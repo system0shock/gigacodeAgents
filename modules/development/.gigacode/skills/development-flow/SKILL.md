@@ -155,8 +155,8 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
 Authoritative specifications use OpenSpec under `openspec/` (see
 `rules/openspec.md`). Drive specs through the change lifecycle:
 
-1. Create or continue a change with `/opsx:propose "<idea>"` (or `openspec new
-   change "<id>"`). This produces `openspec/changes/<change-id>/` with
+1. Create or continue a change with `/opsx:propose "<slug>"` (or `openspec new
+   change "<slug>"`) (id change = slug задачи). This produces `openspec/changes/<change-id>/` with
    `proposal.md`, `design.md`, `tasks.md`, and delta specs.
 2. Keep the authoritative requirement/scenario detail in the change's spec
    delta, not in free-form notes.
