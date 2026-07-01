@@ -45,7 +45,12 @@
 
 ## Plan
 
-1. Опишите каждый шаг реализации или расследования в порядке выполнения.
+План живёт в OpenSpec change (`openspec/changes/<slug>/`): `proposal.md` —
+зачем, `design.md` — как, `tasks.md` — чеклист. Здесь — только ссылка и краткое
+резюме, без дублирования.
+
+- OpenSpec change: `openspec/changes/<slug>/`
+- Резюме подхода (2–3 предложения):
 
 ## Verification Strategy
 

@@ -115,6 +115,7 @@ printf '%s' "$missing" | grep -q '"decision": "block"'
 "$python_cmd" scripts/test_router.py
 "$python_cmd" -m json.tool .gigacode/quality-gates.json >/dev/null
 "$python_cmd" scripts/test_gates.py
+"$python_cmd" scripts/test_prompt_consistency.py
 "$python_cmd" scripts/test_stage_order.py
 "$python_cmd" scripts/test_quality_gates.py
 "$python_cmd" scripts/test_verdict.py

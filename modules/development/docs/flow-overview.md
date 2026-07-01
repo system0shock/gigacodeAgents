@@ -15,7 +15,7 @@ Python и Node для хуков (хуки идут через кросс-пла
 Дальше всё происходит в обычной сессии GigaCode:
 
 1. **Старт сессии** → хук `SessionStart` инжектит в контекст правила проекта
-   (git-safety, language policy, development-flow) и индекс модулей/символов.
+   (development-flow, code-style, testing, openspec, language-policy) и индекс модулей/символов.
 2. Разработчик запускает работу командой:
    - `/develop-feature "<описание>"` — фичи и техулучшения;
    - `/fix-bug "<симптом>"` — дефекты и регрессии;
@@ -45,8 +45,11 @@ Python и Node для хуков (хуки идут через кросс-пла
 ## 3. Конвейер агентов
 
 ```
-intake (главная сессия) → repo-context → OpenSpec propose
-   → [STOP в plan-only] → coder → verifier
+intake (главная сессия) → [confirm intake — человек]
+   → contract: заморозка scope → [confirm contract — человек]
+   → repo-context → OpenSpec propose (id = slug) → [STOP в plan-only]
+   → coder (в рамках scope_globs) → verifier
+   → Stop: gate_verdict → verdict.json → pr-summary (delivery, только при pass)
 ```
 
 - Intake и план живут в главной сессии: вопросы пользователю может задавать
@@ -59,9 +62,9 @@ intake (главная сессия) → repo-context → OpenSpec propose
 - Спека оформляется как OpenSpec-change (`proposal.md`, `design.md`,
   `tasks.md`, дельты требований) и не идёт в работу, пока
   `openspec validate --strict` не зелёный.
-- `coder` получает в инъекции найденные существующие символы по зоне задачи и
-  обязан выполнить Search Before Create перед каждым новым
-  классом/функцией/модулем.
+- `coder` получает в инъекции конвенции кода/тестов и карту модулей и обязан
+  выполнить Search Before Create (Serena `find_symbol`, фолбэк `rg`) перед
+  каждым новым классом/функцией/модулем.
 - `verifier` гоняет проверки, фиксирует доказательства и готовит PR-сводку.
 
 ## 4. Артефакты на выходе
@@ -69,7 +72,7 @@ intake (главная сессия) → repo-context → OpenSpec propose
 | Артефакт | Где | Что это |
 |---|---|---|
 | OpenSpec-change | `openspec/changes/<id>/` | Авторитетная спека: зачем, дизайн, чеклист задач, дельты требований. После мержа архивируется в `openspec/specs/` — накапливается «текущая истина» по capability |
-| Журнал задачи | `docs/development/<task>/journal.md` | Контекст, план, ход работы — человекочитаемо, ссылается на спеку |
+| Журнал задачи | `docs/development/<task>/journal.md` | Контекст, карта влияния, ссылка на план (OpenSpec change), ход работы — человекочитаемо |
 | Верификация | `docs/development/<task>/verification.md` | Что прогнали, результаты, что пропущено и почему |
 | PR-сводка | `docs/development/<task>/pr-summary.md` | Готовый текст для PR |
 | Код | feature-ветка | Только правки; commit/push — руками или по явной команде |
@@ -89,6 +92,10 @@ intake (главная сессия) → repo-context → OpenSpec propose
 | `PreToolUse(Bash/Shell, Write/Edit)` | git_guard | блок: защищённые ветки (включая push по refspec), деструктивный git, разрушение/правка репозитория и `.gigacode`/`.git`; **ask** на `openspec/specs` — всё это сквозь обёртки, перенаправления, подстановки и `$IFS`/перенос строки. Самозащита `.gigacode`/`.git` устроена как defense-in-depth: **любая** не-read-only команда, лишь упоминающая такой путь (ln/rsync/New-Item/`python -c`/…), блокируется — детектор не зависит от идеального парсинга shell |
 | `PreToolUse(Write/Edit)` | spec_structure | **ask** на запись в `openspec/specs|archive` (легитимно в `/opsx:sync`/`archive`, прямая правка всплывает человеку) |
 | `PreToolUse(Write/Edit)` | existing_code | **advisory**: «похожий символ уже есть в X» (только новые файлы) |
+| `PreToolUse(Write/Edit)`, `Stop` | stage_order | **блок**: запись артефакта следующей стадии до выполнения её условия входа (intake_complete, approvals человека, verdict); **блок** правки замороженного `contract.json` после подтверждения (frozen_after) |
+| `PreToolUse(Write/Edit)` | scope_guard | **ask** на code-запись вне замороженного `scope_globs` |
+| `Stop` | verdict | машинный `verdict.json` из exit-кода `test.command` (открывает delivery) |
+| `Stop` | integrity | сверка `.gigacode/**` с манифестом целостности (fail-open без манифеста) |
 | `PostToolUse(Write/Edit)` | spec_structure, lint, clean_code | strict-валидация change + блок по линтеру; эвристики — предупреждение |
 | `Stop` | validate_output, spec_structure, build | блок (триггер по рабочему дереву) до полных артефактов, валидных changes и зелёного билда; блоки постоянны — чинятся самим агентом |
 

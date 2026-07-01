@@ -139,12 +139,18 @@ def test_fail():
 
 def test_no_production():
     g = load_gate("gate_verdict")
-    # no test command -> no verdict (no mechanical pass signal)
+    # no test command, but an active openspec change exists -> explicit fail
+    # verdict naming the missing test.command (not silence: delivery must not
+    # stay closed with no visible reason).
     root = make_repo(test_command="")
     try:
         with root_at(root):
             g.run(stop_event())
-        check("no_test_cmd_no_verdict", not os.path.exists(verdict_path(root)))
+        v = read_verdict(root)
+        check("no_test_cmd_fail_verdict", os.path.exists(verdict_path(root)))
+        check("no_test_cmd_result_fail", v["result"] == "fail", v)
+        check("no_test_cmd_findings_mention_test_command",
+              "test.command" in " ".join(v["findings"]), v["findings"])
     finally:
         shutil.rmtree(root, ignore_errors=True)
     # before verify (no openspec tasks.md) -> no verdict

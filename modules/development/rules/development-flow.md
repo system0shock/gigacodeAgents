@@ -33,6 +33,23 @@ Implementation invariants:
 - Фиксировать verification evidence до заявления о завершении.
 - Не выполнять auto-commit или auto-push в v1.
 
+## Стадии и остановки (enforced)
+
+Флоу проходит фиксированные стадии; переходы контролирует `gate_stage_order`
+(карта — `.gigacode/stages.json`), подтверждения даёт человек вне сессии агента:
+
+1. `intake` — `docs/development/<slug>/intake.json` → человек:
+   `python .gigacode/hooks/confirm.py intake <slug>`.
+2. `contract` — заморозка scope в `contract.json` → человек:
+   `confirm.py contract <slug>`.
+3. `plan` — OpenSpec change `openspec/changes/<slug>/` (id change = slug задачи).
+4. implement + verify — код строго в рамках `scope_globs`; на Stop машина
+   пишет `verdict.json` из реального exit-кода `test.command`.
+5. `delivery` — `pr-summary.md` доступен только при `verdict: pass`.
+
+На точке остановки — заверши ход и жди подтверждения; не обходи блок другим
+инструментом или путём. Детали — скилл `development-flow`.
+
 ## Serena: Search Before Create
 
 When Serena MCP is available (`mcp__serena__find_symbol` tool is present):

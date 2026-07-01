@@ -16,6 +16,13 @@ When ready to implement, run /opsx:apply
 
 **Steps**
 
+0. **Resolve the change name from the active dev-flow task**
+
+   If `docs/development/<slug>/intake.json` exists for the current task, the
+   change name MUST be that task slug — the stage gates key approvals and the
+   verdict to it; a different name leaves the plan stage blocked. Only when no
+   dev-flow task is active, derive a kebab-case name from the description.
+
 1. **If no input provided, ask what they want to build**
 
    Use the **AskUserQuestion tool** (open-ended, no preset options) to ask:
