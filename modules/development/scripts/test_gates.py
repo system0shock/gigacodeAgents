@@ -133,6 +133,8 @@ def test_context_inject():
         check("ci_session_module_map", "Module Map" in ctx, ctx[-400:])
         check("ci_session_changes", "add-sample" in ctx, ctx[-200:])
 
+        # Serena available: keep the "prefer find_symbol" acceleration.
+        gate.serena_available = lambda: True
         result = gate.run({"hook_event_name": "SubagentStart", "agent_type": "coder"})
         ctx = result.get("additionalContext", "")
         check("ci_subagent_search", "find_symbol" in ctx, ctx[:200])
@@ -140,6 +142,18 @@ def test_context_inject():
         check("ci_subagent_code_rules", "Code Style Rules" in ctx, ctx[:400])
         check("ci_subagent_test_rules", "Testing Rules" in ctx, ctx[:400])
         check("ci_subagent_changes", "add-sample" in ctx, ctx[-200:])
+        # Serena UNAVAILABLE (MCP server not started): the coder must go straight
+        # to rg and NOT call/retry mcp__serena__* — this is what kept weak models
+        # looping on a failing tool call.
+        gate.serena_available = lambda: False
+        subd = gate.run({"hook_event_name": "SubagentStart",
+                         "agent_type": "coder"}).get("additionalContext", "")
+        check("ci_subagent_no_serena_rg", "rg" in subd and "do not call mcp__serena__" in subd, subd[:400])
+        check("ci_subagent_no_serena_nopref", "find_symbol" not in subd, subd[:400])
+        # main session is warned too, so it does not chase an absent Serena
+        sess_d = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
+        check("ci_session_no_serena_warn", "NOT available" in sess_d, sess_d[-400:])
+        gate.serena_available = lambda: True
 
         result = gate.run({"hook_event_name": "UserPromptSubmit",
                            "prompt": "/develop-feature implement payment retry"})

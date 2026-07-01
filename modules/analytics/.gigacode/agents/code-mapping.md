@@ -17,9 +17,11 @@ record it in `docs/features/<feature>/journal.md`.
 Before asserting any behavior, find it in code:
 
 1. Prefer `mcp__serena__find_symbol` for symbol-level navigation when Serena is
-   available.
-2. Otherwise fall back to `rg` (ripgrep) or `git grep` by feature terms, ticket
-   names, API names, domain entities, and integration identifiers.
+   available. If a `mcp__serena__*` call returns an error or the tool is not
+   registered, Serena is unavailable: **do not retry it** — switch to `rg` for
+   the rest of the run and record `Search tooling used: rg`.
+2. Otherwise (no Serena) fall back to `rg` (ripgrep) or `git grep` by feature
+   terms, ticket names, API names, domain entities, and integration identifiers.
 3. If `.gigacode/context/module-map.md` is present (graphify build), use it to
    pick the minimal feature subgraph; if absent, continue with search and record
    that limitation.
