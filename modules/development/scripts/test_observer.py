@@ -596,6 +596,80 @@ def test_confirm_no_pin_mode():
         else: os.environ["GIGACODE_ROOT"] = orig
 
 
+def test_confirm_lockout():
+    obs = load_mod("observer")
+    tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
+                            "acceptance": [], "constraints": [], "understanding": "u"})
+    orig = os.environ.get("GIGACODE_ROOT")
+    httpd = None
+    try:
+        os.environ["GIGACODE_ROOT"] = tmp
+        httpd = obs.make_server(0, slug="card", confirm=True, pin="123456")
+        port = httpd.server_address[1]
+        import threading
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % port
+        marker = os.path.join(tmp, ".gigacode", "approvals", "card", "intake.ok")
+        for i in range(5):
+            code, _ = _post(base, {"stage": "intake", "slug": "card", "pin": "000000"})
+            check("lockout_wrong_pin_403_%d" % i, code == 403, (i, code))
+        code, _ = _post(base, {"stage": "intake", "slug": "card", "pin": "123456"})
+        check("lockout_locked_after_5_correct_pin_still_403", code == 403, code)
+        check("lockout_no_marker", not os.path.isfile(marker))
+        journal = os.path.join(tmp, ".gigacode", "logs", "decisions.jsonl")
+        with open(journal, encoding="utf-8") as h:
+            lines = [json.loads(l) for l in h if l.strip()]
+        kinds = [(l.get("kind"), l.get("decision")) for l in lines]
+        check("journal_locked_logged", ("confirm_api", "locked") in kinds, kinds)
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+        if orig is None: os.environ.pop("GIGACODE_ROOT", None)
+        else: os.environ["GIGACODE_ROOT"] = orig
+
+
+def test_confirm_origin():
+    import urllib.request, urllib.error
+    obs = load_mod("observer")
+    tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
+                            "acceptance": [], "constraints": [], "understanding": "u"})
+    orig = os.environ.get("GIGACODE_ROOT")
+    httpd = None
+    try:
+        os.environ["GIGACODE_ROOT"] = tmp
+        httpd = obs.make_server(0, slug="card", confirm=True, pin="123456")
+        port = httpd.server_address[1]
+        import threading
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % port
+        marker = os.path.join(tmp, ".gigacode", "approvals", "card", "intake.ok")
+
+        def post_with_origin(origin, pin):
+            req = urllib.request.Request(
+                base + "/api/confirm", method="POST",
+                data=json.dumps({"stage": "intake", "slug": "card", "pin": pin}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": origin})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        code = post_with_origin("http://evil.example", "123456")
+        check("origin_foreign_403", code == 403, code)
+        check("origin_foreign_no_marker", not os.path.isfile(marker))
+        code = post_with_origin("http://127.0.0.1:9999", "123456")
+        check("origin_loopback_allowed", code == 200, code)
+        check("origin_loopback_marker", os.path.isfile(marker))
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+        if orig is None: os.environ.pop("GIGACODE_ROOT", None)
+        else: os.environ["GIGACODE_ROOT"] = orig
+
+
 if __name__ == "__main__":
     test_readers()
     test_vitals()
@@ -620,4 +694,6 @@ if __name__ == "__main__":
     test_confirm_disabled_by_default()
     test_confirm_enabled_pin()
     test_confirm_no_pin_mode()
+    test_confirm_lockout()
+    test_confirm_origin()
     print(f"\n{PASSED} checks passed")

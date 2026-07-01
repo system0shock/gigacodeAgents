@@ -7,9 +7,12 @@ Run it in a second terminal; open http://127.0.0.1:<port> in a browser.
 READ-ONLY CONTRACT (inherited from projection.py): never writes a file, never
 calls _lib.changed_code_files / git_changed_paths / journal_skip. A third reader
 over projection.py's pure functions. Wall-clock (datetime.now) is read, not a write.
+With --confirm (opt-in) the server additionally writes approval markers via
+confirm.write_approval and journals confirm attempts — the sole write paths,
+PIN-guarded.
 
 Usage:
-    python .gigacode/hooks/observer.py [--port 8787] [--slug card]
+    python .gigacode/hooks/observer.py [--port 8787] [--slug card] [--confirm [--no-pin]]
 """
 import argparse
 import glob
@@ -180,6 +183,8 @@ def _root():
 def _journal_confirm(decision, stage, slug):
     """Append a confirm_api record so PIN probing/approvals are visible in the
     decisions journal (and thus in this very observer)."""
+    stage = str(stage)[:64]
+    slug = str(slug)[:64]
     rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": "confirm_api",
            "decision": decision, "stage": stage, "slug": slug, "via": "observer"}
     path = os.path.join(_root(), ".gigacode", "logs", "decisions.jsonl")
@@ -310,6 +315,8 @@ class Observer:
         self.slug = slug
         self.confirm_enabled = False  # set in make_server via --confirm
         self.pin = None               # terminal-only secret; never sent to a GET
+        self.pin_failures = 0
+        self.confirm_locked = False
         self._clients = set()
         self._lock = threading.Lock()
 
@@ -417,6 +424,14 @@ def _make_handler(observer):
             if not observer.confirm_enabled or route != "/api/confirm":
                 self.send_error(405)
                 return
+            origin = self.headers.get("Origin")
+            if origin and not (origin.startswith("http://127.0.0.1:") or
+                                origin.startswith("http://localhost:")):
+                self.send_error(403)
+                return
+            if observer.confirm_locked:
+                self.send_error(403)
+                return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -439,8 +454,13 @@ def _make_handler(observer):
                     ok = False  # non-ASCII probe: treat as wrong PIN
                 if not ok:
                     _journal_confirm("denied", stage, slug)
+                    observer.pin_failures += 1
+                    if observer.pin_failures >= 5 and not observer.confirm_locked:
+                        observer.confirm_locked = True
+                        _journal_confirm("locked", stage, slug)
                     self.send_error(403)
                     return
+                observer.pin_failures = 0
             try:
                 marker = write_approval(stage, slug, via="observer")
             except ValueError as exc:
@@ -515,10 +535,12 @@ def main(argv=None):
         import secrets
         pin = "%06d" % secrets.randbelow(1000000)
         sys.stdout.write("confirm PIN: %s  (вводится в браузере; агенту не показывать)\n" % pin)
+        sys.stdout.flush()
     elif args.confirm:
         sys.stdout.write("WARNING: --no-pin — POST /api/confirm без секрета; "
                          "любой локальный процесс (включая агента) может подтверждать. "
                          "Осознанный опт-аут оператора.\n")
+        sys.stdout.flush()
     serve(args.port, args.slug, confirm=args.confirm, pin=pin)
     return 0
 
