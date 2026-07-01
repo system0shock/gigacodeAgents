@@ -419,6 +419,12 @@ def _make_handler(observer):
                 return
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n < 0 or n > 65536:
+                self.send_error(400)
+                return
+            try:
                 data = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
             except (ValueError, json.JSONDecodeError):
                 self.send_error(400)
@@ -426,10 +432,15 @@ def _make_handler(observer):
             stage = str(data.get("stage") or "")
             slug = str(data.get("slug") or "")
             pin = str(data.get("pin") or "")
-            if observer.pin is not None and not hmac.compare_digest(pin, observer.pin):
-                _journal_confirm("denied", stage, slug)
-                self.send_error(403)
-                return
+            if observer.pin is not None:
+                try:
+                    ok = hmac.compare_digest(pin, observer.pin)
+                except TypeError:
+                    ok = False  # non-ASCII probe: treat as wrong PIN
+                if not ok:
+                    _journal_confirm("denied", stage, slug)
+                    self.send_error(403)
+                    return
             try:
                 marker = write_approval(stage, slug, via="observer")
             except ValueError as exc:

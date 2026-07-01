@@ -541,6 +541,14 @@ def test_confirm_enabled_pin():
         kinds = [(l.get("kind"), l.get("decision")) for l in lines]
         check("journal_denied_logged", ("confirm_api", "denied") in kinds, kinds)
         check("journal_approved_logged", ("confirm_api", "approved") in kinds, kinds)
+        # unicode PIN returns 403 (non-ASCII treated as wrong PIN)
+        code, _ = _post(base, {"stage": "intake", "slug": "card", "pin": "café"})
+        check("post_unicode_pin_403", code == 403, code)
+        # re-read journal to verify unicode attempt was journaled as denied
+        with open(journal, encoding="utf-8") as h:
+            lines = [json.loads(l) for l in h if l.strip()]
+        kinds = [(l.get("kind"), l.get("decision")) for l in lines]
+        check("journal_unicode_denied", kinds.count(("confirm_api", "denied")) >= 2, kinds)
         # PIN не утекает ни в один GET
         for route in ("/", "/api/snapshot?slug=card", "/api/config"):
             with urllib.request.urlopen(base + route, timeout=5) as r:
