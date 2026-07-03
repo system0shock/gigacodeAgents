@@ -724,6 +724,12 @@ def test_marker_legacy_and_missing_artifact():
             rel = confirm.write_approval("plan", "card")
             check("wa_unbound_ok", os.path.isfile(os.path.join(tmp, rel)))
             check("mv_unbound_valid", st.marker_valid("card", "plan") is True)
+            # валидный JSON, но не объект -> невалиден (не AttributeError)
+            for payload in ("null", "[]", '"x"'):
+                with open(os.path.join(adir, "intake.ok"), "w", encoding="utf-8") as h:
+                    h.write(payload)
+                check("mv_nondict_invalid:" + payload,
+                      st.marker_valid("card", "intake") is False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

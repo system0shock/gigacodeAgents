@@ -57,6 +57,8 @@ def marker_valid(slug, stage):
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
         return False
+    if not isinstance(data, dict):
+        return False  # malformed marker (valid JSON, not an object) -> invalid
     target = approval_artifact(stage, slug)
     if target is None:
         return True
