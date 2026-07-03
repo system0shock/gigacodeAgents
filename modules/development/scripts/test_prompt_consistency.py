@@ -88,4 +88,8 @@ rules_flow = read(os.path.join("rules", "development-flow.md"))
 for stage in stages["stages"]:
     check("stage_in_rules:" + stage["id"], stage["id"] in rules_flow, stage["id"])
 
+# 10. coder.md warns about the frozen contract scope (P2.6)
+check("coder_scope_globs_rule", "scope_globs" in coder,
+      "coder.md must warn about the frozen contract scope (P2.6)")
+
 print("PASSED %d consistency checks" % PASSED)

@@ -30,6 +30,7 @@ Before editing:
 
 Rules:
 
+- Пиши только внутри `scope_globs` подтверждённого контракта (`docs/development/<slug>/contract.json`); выход за скоуп вызовет ask у человека — не планируй его молча.
 - Keep changes scoped to the approved plan.
 - Do not overwrite unrelated user changes.
 - Do not edit protected infrastructure paths without explicit human confirmation.

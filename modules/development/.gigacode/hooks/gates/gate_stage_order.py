@@ -155,9 +155,11 @@ def run(event):
             if fslug and _stage.marker_valid(fslug, rule.get("approval", "")):
                 return {"decision": "block", "reason": (
                     "'%s' заморожен после подтверждения (approval:%s). Правка = "
-                    "amend: нужно повторное подтверждение человеком (удалить "
-                    "approvals/%s/%s.ok и пере-подтвердить). %s"
-                    % (path, rule.get("approval"), fslug, rule.get("approval"), ESCAPE))}
+                    "amend: изменить артефакт можно только после повторного "
+                    "подтверждения человеком — маркер привязан к содержимому и "
+                    "после правки станет невалиден, пере-подтверди: "
+                    "python .gigacode/hooks/confirm.py %s %s. %s"
+                    % (path, rule.get("approval"), rule.get("approval"), fslug, ESCAPE))}
     stages = doc["stages"]
     cfg = _stage.cfg_from_doc(doc)
     st = _stage.target_stage(path, stages)
