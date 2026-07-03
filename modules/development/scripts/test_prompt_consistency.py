@@ -101,4 +101,11 @@ for section in ("Сквозные инварианты", "Матрица опц�
 check("agents_md_injected", "AGENTS_FILE" in inject,
       "gate_context_inject must deliver AGENTS.md at SessionStart")
 
+# 12. SKILL.md несёт context-economy правила (P3.2: S2/S5/S6)
+check("skill_economy_journal_summary", "итог стадии в" in skill and "journal.md" in skill)
+check("skill_economy_no_src_writes", "не пишет в src/" in skill)
+check("skill_economy_tail", "--tail" in skill)
+# 13. Произвольный 10k-лимит удалён (skills-review №10)
+check("skill_no_10k_limit", "10,000 characters" not in skill)
+
 print("PASSED %d consistency checks" % PASSED)

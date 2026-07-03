@@ -12,7 +12,7 @@
   ASCII/English. Артефакты OpenSpec-change — по-английски (rules/language-policy.md).
 - Search before create: `mcp__serena__find_symbol` → fallback `rg`; результат
   поиска фиксируй в `docs/development/<slug>/journal.md`.
-- `journal.md` читай хвостом (`python .gigacode/hooks/projection.py --tail`),
+- `journal.md` читай хвостом (`python .gigacode/hooks/projection.py --tail 20`),
   не целиком; большие артефакты — по секциям.
 - Observer/projection — read-only инструменты человека и главной сессии;
   из сабагентов их не запускать.

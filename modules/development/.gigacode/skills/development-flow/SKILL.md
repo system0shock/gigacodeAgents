@@ -9,7 +9,9 @@ Use this skill when the developer asks to plan, implement, fix, debug, or prepar
 
 ## Language
 
-Use Russian by default for user-facing interaction and Markdown workflow artifacts. Keep technical identifiers such as paths, commands, branch names, hook names, code symbols, package names, configuration keys, and raw command output unchanged.
+Языковая политика — `rules/language-policy.md` (инжектится на старте): проза и
+run-notes по-русски, технические идентификаторы ASCII/English, артефакты
+OpenSpec-change — по-английски.
 
 ## Modes
 
@@ -56,15 +58,10 @@ OpenSpec change (`openspec/changes/<slug>/`). Создавай change строг
 
 ## Required Context
 
-Before planning or editing:
-
-1. Read project analytics when present.
-2. Use Graphify output or the Graphify skill when present.
-3. If Graphify is absent, build a manual impact map from entry points, imports, call sites, tests, and configuration.
-4. Inspect the repository directly with file listing and targeted search.
-5. Confirm current behavior from live files before editing.
-
-Record missing optional context in `docs/development/<task-slug>/journal.md`.
+Порядок сбора контекста и fallbacks — `rules/development-flow.md` (инжектится).
+Пропущенный опциональный контекст фиксируй в
+`docs/development/<task-slug>/journal.md`. Перед правкой подтверждай текущее
+поведение по live-файлам.
 
 ## Search Before Create
 
@@ -185,8 +182,6 @@ Intake and implementation planning stay in the main session: intake needs user
 dialogue, and the plan lives in the OpenSpec change (`proposal.md`, `design.md`,
 `tasks.md`), not in a separate planning artifact.
 
-Each agent file and role description must remain below 10,000 characters.
-
 ## Quality Gates
 
 Hook-гейты сопровождают весь цикл: контекст инъецируется на старте сессии и
@@ -243,3 +238,13 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
 условий входа — `.gigacode/stages.json`. Остаток жизненного цикла контракта
 (amend/restart status, журнал overshoots, HMAC-штамп) — следующая итерация поверх
 `gate_scope_guard`.
+
+## Экономия контекста
+
+- После каждого подтверждённого чекпойнта зафиксируй краткий итог стадии в
+  `docs/development/<slug>/journal.md` и дальше ссылайся на артефакт — не
+  цитируй прошлый диалог.
+- Главная сессия не пишет в src/ — любые правки продукта только через субагента
+  `coder` (см. AGENTS.md, «Триггеры делегирования»).
+- `journal.md` читай хвостом: `python .gigacode/hooks/projection.py --tail 20`;
+  большие артефакты — по секциям, не целиком.
