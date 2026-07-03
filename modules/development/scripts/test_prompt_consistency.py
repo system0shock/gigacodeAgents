@@ -108,4 +108,10 @@ check("skill_economy_tail", "--tail" in skill)
 # 13. Произвольный 10k-лимит удалён (skills-review №10)
 check("skill_no_10k_limit", "10,000 characters" not in skill)
 
+# 14. opsx-команды — тонкие указатели на скилл, не копии (P3.3)
+for cmd in ("opsx-propose", "opsx-apply", "opsx-archive", "opsx-explore", "opsx-sync"):
+    body = read(os.path.join(".gigacode", "commands", cmd + ".toml"))
+    check("opsx_thin_size:" + cmd, len(body) < 1500, "%d chars" % len(body))
+    check("opsx_uses_skill:" + cmd, "Use the" in body, cmd)
+
 print("PASSED %d consistency checks" % PASSED)
