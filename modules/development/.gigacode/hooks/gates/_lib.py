@@ -53,6 +53,18 @@ def load_quality_gates():
         return {}
 
 
+def load_router_config():
+    """router.config.json as a dict ({} on any trouble) — for gates that need
+    router-level knobs (stop_block_budget) without hardcoding defaults twice."""
+    path = os.path.join(root(), ".gigacode", "hooks", "router.config.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def file_sha256(path):
     """Hex sha256 of a file's bytes, or None when it cannot be read."""
     try:

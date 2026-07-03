@@ -229,6 +229,12 @@ def apply_stop_budget(event_name, final, config, event):
     state[key] = count
     save_state(state)
     journal({"kind": "stop_block", "session": key, "count": count, "budget": budget})
+    if count >= budget:
+        final["reason"] = (final.get("reason", "") +
+            " | Бюджет Stop-блоков исчерпан (%d/%d): контекст мог разрастись — "
+            "зафиксируй краткий итог стадии в docs/development/<slug>/journal.md "
+            "и продолжай короткими шагами; человек может помочь через observer "
+            "(--confirm) или escape hatch." % (count, budget))
     return final
 
 
@@ -270,6 +276,16 @@ def decide(event, event_name, tool_name, config):
             journal({"kind": "gate", "event": event_name, "tool": tool_name,
                      "gate": gate_name, "decision": result["decision"],
                      "reason": result.get("reason", ""), "error": error})
+            if gate_name == "gate_scope_guard" and result["decision"] == "ask":
+                # P2.4: cache the overshoot count in router-state so gate_verdict
+                # reads a number instead of re-scanning the whole journal. Keyed
+                # by session (not feature: overshoot paths are product code where
+                # feature_patterns never match). Saturates at 10 — load_state's
+                # anti-seeding window drops larger values.
+                state = load_state()
+                okey = "overshoot:" + str(event.get("session_id", "default"))
+                state[okey] = min(state.get(okey, 0) + 1, 10)
+                save_state(state)
             results.append(result)
     final = aggregate(results)
     final = apply_stop_budget(event_name, final, config, event)

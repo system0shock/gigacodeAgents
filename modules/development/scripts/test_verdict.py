@@ -242,6 +242,52 @@ def test_out_of_contract():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_overshoot_from_state_and_budget_from_config():
+    # P2.4: _overshoot_asks reads the router-state counter directly, and
+    # _budget_left's budget comes from router.config.json (not a hardcoded 2).
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-p24-")   # functions only need root()
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"overshoot:s1": 3, "stop:s1": 1}, h)
+    hooks = os.path.join(tmp, ".gigacode", "hooks")
+    os.makedirs(hooks, exist_ok=True)
+    with open(os.path.join(hooks, "router.config.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop_block_budget": 5}, h)
+    try:
+        with root_at(tmp):
+            event = {"session_id": "s1"}
+            check("overshoot_from_state", g._overshoot_asks(event) == 3, g._overshoot_asks(event))
+            check("budget_from_config", g._budget_left(event) == 4, g._budget_left(event))  # 5 - 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_overshoot_fallback_journal_scan():
+    # P2.4: with no overshoot:<session> key in state (one-time migration case),
+    # _overshoot_asks falls back to a session-filtered journal scan.
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-p24-fallback-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({}, h)  # no overshoot key -> forces the fallback path
+    journal_path = os.path.join(logs, "decisions.jsonl")
+    with open(journal_path, "w", encoding="utf-8") as h:
+        h.write(json.dumps({"kind": "gate", "gate": "gate_scope_guard",
+                            "decision": "ask", "session_id": "s1"}) + "\n")
+        h.write(json.dumps({"kind": "gate", "gate": "gate_scope_guard",
+                            "decision": "ask", "session_id": "other"}) + "\n")
+    try:
+        with root_at(tmp):
+            check("overshoot_fallback_session_filtered",
+                  g._overshoot_asks({"session_id": "s1"}) == 1,
+                  g._overshoot_asks({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_pass()
     test_verdict_tree_no_code()
@@ -249,6 +295,8 @@ def main():
     test_no_production()
     test_mechanical_risk_fields()
     test_out_of_contract()
+    test_overshoot_from_state_and_budget_from_config()
+    test_overshoot_fallback_journal_scan()
     print(f"\nAll {PASSED} verdict checks passed")
 
 

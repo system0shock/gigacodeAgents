@@ -16,10 +16,13 @@ openspec change yet) it is a silent no-op; with an active change but no
 configured test command it writes an explicit fail verdict naming the missing
 test.command.
 
-risk fields are mechanical (from diff/journal). Some depend on not-yet-built
-pieces and carry a documented v1 default: out_of_contract_files=null (WI-7
-contract.json), overshoot_asks counts gate_scope_guard asks in the journal (0
-until WI-8 produces them).
+risk fields are mechanical (from diff/journal/router-state). Some depend on
+not-yet-built pieces and carry a documented v1 default: out_of_contract_files=
+null (WI-7 contract.json). overshoot_asks (P2.4) reads router-state's
+overshoot:<session> counter, which router.py increments on every
+gate_scope_guard `ask` and saturates at 10 (load_state's anti-seeding window
+admits only 0..10) — a risk SIGNAL, not an exact lifetime count, same as the
+Stop-budget counter it sits next to.
 """
 import json
 import os
@@ -69,24 +72,43 @@ def _open_questions(slug):
     return len(missing) if isinstance(missing, list) else 0
 
 
-def _budget_left(event):
-    """Remaining Stop budget for this session (from router-state.json)."""
-    state_path = os.path.join(_lib.root(), ".gigacode", "logs", "router-state.json")
+def _read_state():
+    path = os.path.join(_lib.root(), ".gigacode", "logs", "router-state.json")
     try:
-        with open(state_path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8") as handle:
             state = json.load(handle)
     except (OSError, json.JSONDecodeError):
-        state = {}
-    budget = 2  # router default stop_block_budget
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _budget_left(event):
+    """Remaining Stop budget for this session (from router-state.json). The
+    budget itself comes from router.config.json's stop_block_budget (P2.4) —
+    a mismatched hardcoded default here used to silently disagree with the
+    router's actual budget."""
+    state = _read_state()
+    budget = _lib.load_router_config().get("stop_block_budget", 2)
+    budget = budget if isinstance(budget, int) and budget > 0 else 2
     key = "stop:" + str(event.get("session_id", "default"))
     count = state.get(key, 0) if isinstance(state, dict) else 0
     count = count if isinstance(count, int) and count >= 0 else 0
     return max(0, budget - count)
 
 
-def _overshoot_asks():
-    """Count gate_scope_guard `ask` decisions in the journal (WI-8 signal).
-    Yields 0 until gate_scope_guard exists — the count is real once it does."""
+def _overshoot_asks(event):
+    """gate_scope_guard asks this session. Primary source: the router-state
+    counter (P2.4, saturates at 10 — load_state's anti-seeding window). This
+    is a risk SIGNAL, not an exact lifetime count: it caps at 10 the same way
+    the Stop budget's own counters do. Fallback (state key absent — one-time
+    migration): scan the journal filtered by session_id (WI-2 field); a
+    multi-session feature undercounts — accepted, the signal is per-session
+    like the stop budget."""
+    state = _read_state()
+    key = "overshoot:" + str(event.get("session_id", "default"))
+    if isinstance(state.get(key), int):
+        return state[key]
+    sid = event.get("session_id")
     path = os.path.join(_lib.root(), ".gigacode", "logs", "decisions.jsonl")
     count = 0
     try:
@@ -101,7 +123,8 @@ def _overshoot_asks():
                     continue
                 if (rec.get("kind") == "gate"
                         and rec.get("gate") == "gate_scope_guard"
-                        and rec.get("decision") == "ask"):
+                        and rec.get("decision") == "ask"
+                        and (not sid or rec.get("session_id") == sid)):
                     count += 1
     except OSError:
         return 0
@@ -131,7 +154,7 @@ def compute_risk(slug, event):
         "open_questions": _open_questions(slug),
         "iteration_budget_left": _budget_left(event),
         "out_of_contract_files": _out_of_contract(slug, changed),  # WI-8 (null w/o contract)
-        "overshoot_asks": _overshoot_asks(),  # WI-8: gate_scope_guard asks in the journal
+        "overshoot_asks": _overshoot_asks(event),  # P2.4: router-state counter (journal fallback)
     }
 
 
