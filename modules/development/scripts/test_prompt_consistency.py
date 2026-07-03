@@ -114,4 +114,8 @@ for cmd in ("opsx-propose", "opsx-apply", "opsx-archive", "opsx-explore", "opsx-
     check("opsx_thin_size:" + cmd, len(body) < 1500, "%d chars" % len(body))
     check("opsx_uses_skill:" + cmd, "Use the" in body, cmd)
 
+# 15. Языковая политика явно фиксирует EN для OpenSpec-артефактов (P3.4)
+lang = read(os.path.join("rules", "language-policy.md"))
+check("language_openspec_en", "OpenSpec" in lang and "по-английски" in lang, "language-policy must settle EN for openspec artifacts")
+
 print("PASSED %d consistency checks" % PASSED)

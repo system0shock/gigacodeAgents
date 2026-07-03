@@ -7,7 +7,7 @@ Use the `openspec-apply-change` skill. Вход: имя change после `/opsx
 ## GigaCode staged flow (project adaptation)
 
 В этом репозитории поверх openspec действует enforced staged flow — он главнее
-«fluid»-формулировок ниже:
+общих шагов скилла:
 
 - Правки кода — только в рамках замороженного scope
   (`docs/development/<slug>/contract.json`): запись вне `scope_globs` даст ask —
