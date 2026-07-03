@@ -1,9 +1,44 @@
-# GigaCode — контракт модуля development
+# GigaCode — модуль development
 
-Единая точка ориентации: cross-cutting контракт для главной сессии.
-Инжектится на SessionStart (`gate_context_inject`). Правила стадий — `rules/*.md`
-(тоже инжектятся), процедуры — скиллы (load-on-demand), роли сабагентов —
-`.gigacode/agents/*.md`. Этот файл не повторяет их — только то, что сквозное.
+Это шаблон **enforced-флоу разработки** для GigaCode/Qwen Code: hook-гейты ведут
+задачу по фиксированным стадиям с человеческими чекпойнтами; агент не может
+самоодобриться, обойти стоп или проставить вердикт. Этот файл — точка входа
+агента: он самодостаточен (харнесы читают AGENTS.md сами) и дополнительно
+инжектится первым на SessionStart (`gate_context_inject`). Если инъекции rules
+нет (хуки не активны), перед работой прочитай `rules/development-flow.md` и
+`rules/language-policy.md`.
+
+## Как устроен модуль
+
+- `.gigacode/hooks/` — router + гейты (enforcement; не редактируй без явной задачи).
+- `rules/*.md` — короткие правила; при активных хуках инжектятся на старте сессии.
+- `.gigacode/skills/` — процедуры: `development-flow` (главная) + vendored `openspec-*`.
+- `.gigacode/agents/` — роли сабагентов: `coder`, `repo-context`, `verifier`.
+- `.gigacode/commands/` — слэш-команды: `/develop-feature`, `/fix-bug`, `/opsx:*`.
+- `docs/development/<slug>/` — артефакты задачи: `intake.json`, `contract.json`,
+  `journal.md`, `verification.md`, `verdict.json` (машинный), `pr-summary.md`.
+- `openspec/changes/<slug>/` — план (proposal/design/tasks); id change = slug задачи.
+- `.gigacode/stages.json` — карта стадий и условий входа (источник истины для гейтов).
+
+## Флоу в двух словах
+
+1. **intake** — определи slug, заполни `docs/development/<slug>/intake.json`
+   (недостающие required-поля назовёт гейт — это твои вопросы пользователю).
+   **СТОП:** человек подтверждает вне сессии:
+   `python .gigacode/hooks/confirm.py intake <slug>`.
+2. **contract** — заморозь scope в `contract.json` (`scope_globs`, `modules`).
+   **СТОП:** `confirm.py contract <slug>`.
+3. **plan** — OpenSpec change с id = slug (`/opsx:propose <slug>`), доведи до
+   `openspec validate <slug> --strict`.
+4. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
+   человека — не планируй overshoot молча).
+5. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
+   из реального exit-кода `test.command`; `pr-summary.md` пиши только при
+   `result: "pass"`.
+
+Переходы энфорсятся fail-closed (`gate_stage_order`) — на точке стопа заверши
+ход и жди подтверждения; не обходи блок другим инструментом или путём.
+Детальная процедура — скилл `development-flow`.
 
 ## Сквозные инварианты
 
