@@ -34,20 +34,6 @@ ESCAPE = ('If stages.json itself is broken, set "disableAllHooks": true in '
           ".gigacode/settings.json temporarily and report the issue.")
 
 
-def _active_slugs():
-    """Slugs with an uncommitted change under docs/development/<slug>/ or
-    openspec/changes/<slug>/ — the CURRENT task(s). Scoping to changed paths
-    avoids false-blocking on stale, already-completed task dirs."""
-    slugs = set()
-    for p in _lib.git_changed_paths():
-        norm = p.replace("\\", "/")
-        for rx in (_stage.DEV_SLUG_RE, _stage.OSX_SLUG_RE):
-            m = rx.search(norm)
-            if m:
-                slugs.add(m.group(1))
-    return slugs
-
-
 def _concrete(glob, slug):
     """Resolve a writes-glob to a slug-concrete relative path (the '*' segment is
     the slug)."""
@@ -62,8 +48,7 @@ def _approved_contract_scope(slug, cfg):
         complete, _ = _stage.predicate_holds({"type": "contract_complete"}, slug, cfg)
     except ValueError:
         complete = False
-    marker = os.path.join(_stage.approvals_dir(), slug, "contract.ok")
-    if not (complete and os.path.isfile(marker)):
+    if not (complete and _stage.marker_valid(slug, "contract")):
         return [], False
     try:
         with open(_stage.artifact_path("docs/development/<slug>/contract.json", slug),
@@ -82,7 +67,7 @@ def _stop_invariant():
     slips past it. Here a present stage artifact whose entry_requires are unmet,
     or changed source code without an approved contract covering it, blocks Stop —
     so the flow cannot be COMPLETED out of order regardless of write channel."""
-    active = _active_slugs()
+    active = _stage.active_slugs()
     try:
         doc = _stage.load_doc()
     except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -167,13 +152,17 @@ def run(event):
         glob = rule.get("glob", "")
         if glob and _lib.matches_globs(path, [glob]):
             fslug = _stage.slug_from_path(path)
-            marker = os.path.join(_stage.approvals_dir(), fslug, rule.get("approval", "") + ".ok")
-            if fslug and os.path.isfile(marker):
+            appr = rule.get("approval", "")
+            if fslug and _stage.marker_valid(fslug, appr):
                 return {"decision": "block", "reason": (
-                    "'%s' заморожен после подтверждения (approval:%s). Правка = "
-                    "amend: нужно повторное подтверждение человеком (удалить "
-                    "approvals/%s/%s.ok и пере-подтвердить). %s"
-                    % (path, rule.get("approval"), fslug, rule.get("approval"), ESCAPE))}
+                    "'%s' заморожен: действует подтверждение approval:%s, "
+                    "привязанное к текущему содержимому. Amend-цикл: человек "
+                    "снимает заморозку (удаляет .gigacode/approvals/%s/%s.ok "
+                    "ИЛИ правит артефакт вне сессии агента — маркер станет "
+                    "невалиден автоматически), затем агент вносит правку, "
+                    "затем человек пере-подтверждает: python "
+                    ".gigacode/hooks/confirm.py %s %s. %s"
+                    % (path, appr, fslug, appr, appr, fslug, ESCAPE))}
     stages = doc["stages"]
     cfg = _stage.cfg_from_doc(doc)
     st = _stage.target_stage(path, stages)

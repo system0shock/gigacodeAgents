@@ -6,6 +6,7 @@ The gate is loaded in-process; each test builds a throwaway template root in a
 temp dir and points _lib.root() at it via the GIGACODE_ROOT env override (same
 pattern as test_gates.py). The gate reads root() at call time, so no reload is
 needed between scenarios."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -89,13 +90,26 @@ def make_root(stages_obj, files=None, approvals=None):
     for rel, content in (files or {}).items():
         dest = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "w", encoding="utf-8") as h:
+        # newline="": write the given string's bytes literally. Plain text mode
+        # translates \n -> os.linesep on write (CRLF on Windows), which would
+        # silently desync a fixture's content from a hash computed over the
+        # same string's utf-8 bytes (P2.3 freshness fixtures hash file content).
+        with open(dest, "w", encoding="utf-8", newline="") as h:
             h.write(content)
     for stage, slug in (approvals or []):
         adir = os.path.join(gig, "approvals", slug)
         os.makedirs(adir, exist_ok=True)
+        payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
+                   "by": "test", "via": "cli"}
+        bound = {"intake": "docs/development/%s/intake.json" % slug,
+                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
+        if bound:
+            src = os.path.join(tmp, *bound.split("/"))
+            if os.path.isfile(src):
+                with open(src, "rb") as h:
+                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
         with open(os.path.join(adir, stage + ".ok"), "w", encoding="utf-8") as h:
-            h.write("{}")
+            json.dump(payload, h)
     return tmp
 
 
@@ -297,8 +311,13 @@ def test_frozen_after():
     contract = "docs/development/card/contract.json"
     check("contract_writable_before_approval",
           decide(g, contract, stages_obj=frozen) == "allow")
+    # P2.1: the approval marker binds to the artifact's sha256, so a REAL
+    # contract.json must exist for the marker to be valid (unrealistic to
+    # approve an artifact that was never written -> write_approval itself
+    # would refuse it; the fixture must mirror that).
     check("contract_frozen_after_approval",
           decide(g, contract, stages_obj=frozen,
+                 files={"docs/development/card/contract.json": "{}"},
                  approvals=[("contract", "card")]) == "block")
     # freeze is per-slug: another task's contract approval does not freeze this one
     check("contract_freeze_per_slug",
@@ -344,6 +363,7 @@ def test_matrix():
     # 3. contract with approvals/<slug>/intake.ok -> allow
     check("contract_with_approval_allow",
           decide(g, "docs/development/card/contract.json", stages_obj=FULL_STAGES,
+                 files={"docs/development/card/intake.json": "{}"},
                  approvals=[("intake", "card")]) == "allow")
 
     # 4. plan without contract.json -> block (full-matrix fixture)
@@ -376,7 +396,7 @@ def test_matrix():
     check("delivery_verdict_pass_allow",
           decide(g, "docs/development/card/pr-summary.md", stages_obj=FULL_STAGES,
                  files={"docs/development/card/verdict.json":
-                        json.dumps({"result": "pass"})}) == "allow")
+                        json.dumps({"result": "pass", "tree": {}})}) == "allow")
 
     # 8b. delivery with missing/corrupt verdict.json -> block (not crash)
     check("delivery_missing_verdict_block",
@@ -496,14 +516,18 @@ def test_confirm_is_agent_blocked():
 def test_confirm_records_marker():
     """confirm.py (run by a human, no hooks) writes the approval marker that
     gate_stage_order then reads to unblock the contract stage."""
-    tmp = make_root(stages_obj=FULL_STAGES)
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/intake.json": "{}"})
     try:
         confirm = os.path.join(ROOT, ".gigacode", "hooks", "confirm.py")
-        # confirm.py derives ROOT from its own location, so copy it into the
-        # fixture tree to record the marker under the fixture's .gigacode.
+        # confirm.py derives ROOT from its own location, so copy it (and its
+        # sibling gates/ dir, now that it imports _lib/_stage from there — P2.1)
+        # into the fixture tree to record the marker under the fixture's .gigacode.
         dest_hooks = os.path.join(tmp, ".gigacode", "hooks")
         os.makedirs(dest_hooks, exist_ok=True)
         shutil.copy(confirm, dest_hooks)
+        shutil.copytree(os.path.join(ROOT, ".gigacode", "hooks", "gates"),
+                        os.path.join(dest_hooks, "gates"))
         rc = subprocess.run(
             [sys.executable, os.path.join(dest_hooks, "confirm.py"), "intake", "card"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
@@ -524,7 +548,8 @@ def test_write_approval_api():
     """write_approval() is the single write point for approval markers.
     Tests the API directly (not the CLI subprocess)."""
     confirm = load_hook("confirm")
-    tmp = make_root(stages_obj=FULL_STAGES)
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/demo/intake.json": "{}"})
     try:
         with root_at(tmp):
             # test: marker written with correct fields
@@ -586,13 +611,26 @@ def _git_fixture(files=None, approvals=None):
     for rel, content in (files or {}).items():
         dest = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "w", encoding="utf-8") as h:
+        # newline="": write the given string's bytes literally. Plain text mode
+        # translates \n -> os.linesep on write (CRLF on Windows), which would
+        # silently desync a fixture's content from a hash computed over the
+        # same string's utf-8 bytes (P2.3 freshness fixtures hash file content).
+        with open(dest, "w", encoding="utf-8", newline="") as h:
             h.write(content)
     for stage, slug in (approvals or []):
         ad = os.path.join(gig, "approvals", slug)
         os.makedirs(ad, exist_ok=True)
+        payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
+                   "by": "test", "via": "cli"}
+        bound = {"intake": "docs/development/%s/intake.json" % slug,
+                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
+        if bound:
+            src = os.path.join(tmp, *bound.split("/"))
+            if os.path.isfile(src):
+                with open(src, "rb") as h:
+                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
         with open(os.path.join(ad, stage + ".ok"), "w", encoding="utf-8") as h:
-            h.write("{}")
+            json.dump(payload, h)
     subprocess.run(["git", "init", "-q"], cwd=tmp,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return tmp
@@ -622,7 +660,8 @@ def test_stop_invariant():
     # delivery in order: pr-summary + a passing verdict -> allow
     check("stop_delivery_in_order_allow",
           stop_decide(files={"docs/development/card/pr-summary.md": "done",
-                             "docs/development/card/verdict.json": json.dumps({"result": "pass"})})
+                             "docs/development/card/verdict.json":
+                             json.dumps({"result": "pass", "tree": {}})})
           == "allow")
     # source-ordering: changed code without an approved contract -> block
     check("stop_source_without_contract_block",
@@ -645,6 +684,111 @@ def test_stop_invariant():
     check("stop_no_task_allow", stop_decide() == "allow")
 
 
+def test_marker_hash_binding():
+    """P2.1: маркер валиден только пока sha256 совпадает с текущим артефактом."""
+    st = load_gate("_stage")
+    confirm = load_hook("confirm")
+    intake = '{"task_type": "feature", "scope_intent": "x"}'
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/intake.json": intake})
+    try:
+        with root_at(tmp):
+            # write_approval добавляет sha256 текущего файла
+            rel = confirm.write_approval("intake", "card")
+            with open(os.path.join(tmp, rel), encoding="utf-8") as h:
+                data = json.load(h)
+            expect = hashlib.sha256(intake.encode("utf-8")).hexdigest()
+            check("wa_sha256_written", data.get("sha256") == expect, data)
+            check("mv_fresh_valid", st.marker_valid("card", "intake") is True)
+            # файл изменился -> маркер невалиден (slug-reuse закрыт)
+            p = os.path.join(tmp, "docs", "development", "card", "intake.json")
+            with open(p, "w", encoding="utf-8") as h:
+                h.write('{"task_type": "bug"}')
+            check("mv_stale_invalid", st.marker_valid("card", "intake") is False)
+            # предикат approval идёт через marker_valid
+            cfg = {"intake_required": {}, "contract_required": []}
+            ok, _ = st.predicate_holds({"type": "approval", "stage": "intake"}, "card", cfg)
+            check("pred_approval_stale_false", ok is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_verdict_freshness():
+    """P2.3: pass-вердикт открывает delivery только пока код не изменился."""
+    st = load_gate("_stage")
+    code = "print('v1')\n"
+    tree = {"src/app.py": hashlib.sha256(code.encode("utf-8")).hexdigest()}
+    verdict = json.dumps({"result": "pass", "tree": tree})
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/verdict.json": verdict,
+                           "src/app.py": code})
+    try:
+        with root_at(tmp):
+            cfg = {"intake_required": {}, "contract_required": []}
+            pred = {"type": "verdict_pass",
+                    "artifact": "docs/development/<slug>/verdict.json"}
+            ok, _ = st.predicate_holds(pred, "card", cfg)
+            check("verdict_fresh_pass", ok is True)
+            # код изменился после вердикта -> stale, delivery закрыта
+            with open(os.path.join(tmp, "src", "app.py"), "w", encoding="utf-8") as h:
+                h.write("print('v2')\n")
+            ok, label = st.predicate_holds(pred, "card", cfg)
+            check("verdict_stale_false", ok is False, label)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_verdict_legacy_no_tree():
+    st = load_gate("_stage")
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/verdict.json":
+                           '{"result": "pass"}'})
+    try:
+        with root_at(tmp):
+            cfg = {"intake_required": {}, "contract_required": []}
+            ok, _ = st.predicate_holds(
+                {"type": "verdict_pass",
+                 "artifact": "docs/development/<slug>/verdict.json"}, "card", cfg)
+            check("verdict_no_tree_invalid", ok is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_marker_legacy_and_missing_artifact():
+    st = load_gate("_stage")
+    confirm = load_hook("confirm")
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/intake.json": "{}"})
+    try:
+        with root_at(tmp):
+            # легаси-маркер без sha256 -> невалиден (форс-переподтверждение)
+            adir = os.path.join(tmp, ".gigacode", "approvals", "card")
+            os.makedirs(adir, exist_ok=True)
+            with open(os.path.join(adir, "intake.ok"), "w", encoding="utf-8") as h:
+                h.write('{"stage": "intake", "slug": "card"}')
+            check("mv_legacy_invalid", st.marker_valid("card", "intake") is False)
+            # подтверждать нечего: артефакта нет -> ValueError, маркер не создан
+            try:
+                confirm.write_approval("contract", "card")
+                check("wa_missing_artifact_raises", False, "no ValueError")
+            except ValueError:
+                check("wa_missing_artifact_raises", True)
+            check("wa_missing_artifact_no_marker",
+                  not os.path.isfile(os.path.join(adir, "contract.ok")))
+            # непривязанная стадия (нет в APPROVAL_ARTIFACTS): маркер без sha256 валиден
+            rel = confirm.write_approval("plan", "card")
+            check("wa_unbound_ok", os.path.isfile(os.path.join(tmp, rel)))
+            check("mv_unbound_valid", st.marker_valid("card", "plan") is True)
+            # валидный JSON, но не объект -> невалиден (не AttributeError)
+            for payload in ("null", "[]", '"x"'):
+                with open(os.path.join(adir, "intake.ok"), "w", encoding="utf-8") as h:
+                    h.write(payload)
+                check("mv_nondict_invalid:" + payload,
+                      st.marker_valid("card", "intake") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_matrix()
     test_intake_complete()
@@ -656,6 +800,10 @@ def main():
     test_confirm_is_agent_blocked()
     test_confirm_records_marker()
     test_write_approval_api()
+    test_marker_hash_binding()
+    test_marker_legacy_and_missing_artifact()
+    test_verdict_freshness()
+    test_verdict_legacy_no_tree()
     print(f"\nAll {PASSED} stage_order checks passed")
 
 

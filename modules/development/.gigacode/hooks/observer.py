@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gat
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import projection  # WI-13: collect / read_decisions / read_from_offset / _read_json
 import _lib
+import _stage
 from confirm import write_approval  # Task 1: single approval write point
 
 CONTRACT = "wi15/1"
@@ -201,7 +202,7 @@ def _isfile(rel):
 
 
 def _approved(slug, stage):
-    return os.path.isfile(os.path.join(_root(), ".gigacode", "approvals", slug, stage + ".ok"))
+    return _stage.marker_valid(slug, stage)
 
 
 def tasks_progress(slug):
@@ -369,9 +370,9 @@ def _make_handler(observer):
             q = parse_qs(urlparse(self.path).query)
             return (q.get("slug") or [observer.slug])[0]
 
-        def _send_json(self, obj):
+        def _send_json(self, obj, status=200):
             body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -464,7 +465,10 @@ def _make_handler(observer):
             try:
                 marker = write_approval(stage, slug, via="observer")
             except ValueError as exc:
-                self.send_error(400, str(exc))
+                # exc text is Russian; send_error() would put it into the HTTP
+                # status line (latin-1 only) -> UnicodeEncodeError -> the
+                # connection is torn down instead of a clean 400 (carried fix).
+                self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
             _journal_confirm("approved", stage, slug)
             self._send_json({"ok": True, "marker": marker})

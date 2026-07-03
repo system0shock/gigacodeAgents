@@ -4,6 +4,7 @@
 
 observer.py is loaded in-process; fixtures point _lib.root() at a temp tree via
 the GIGACODE_ROOT env override (same pattern as test_projection.py)."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -73,7 +74,17 @@ def make_root(intake=None, verdict=None, contract=None, openspec=None,
     if tasks_md is not None:
         _write(tmp, "openspec/changes/card/tasks.md", tasks_md)
     for stage in (approvals or []):
-        _write(tmp, ".gigacode/approvals/card/" + stage + ".ok", "{}")
+        payload = {"stage": stage, "slug": "card", "via": "cli"}
+        bound = {"intake": "docs/development/card/intake.json",
+                 "contract": "docs/development/card/contract.json"}.get(stage)
+        if bound:
+            src = os.path.join(tmp, *bound.split("/"))
+            if os.path.isfile(src):
+                # hash the bytes actually on disk (post-serialization), not the
+                # source dict -- marker_valid compares against the file's sha256.
+                with open(src, "rb") as h:
+                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        _write(tmp, ".gigacode/approvals/card/" + stage + ".ok", payload)
     return tmp
 
 
@@ -573,8 +584,12 @@ def test_confirm_enabled_pin():
 
 def test_confirm_default_no_pin_mode():
     obs = load_mod("observer")
+    # P2.1: write_approval binds to the artifact's sha256, so a REAL contract.json
+    # must exist for a "contract" confirm to succeed (a bound stage with no
+    # artifact is refused -- see test_confirm_missing_artifact below).
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
-                            "acceptance": [], "constraints": [], "understanding": "u"})
+                            "acceptance": [], "constraints": [], "understanding": "u"},
+                    contract={"scope_globs": ["src/**"], "modules": ["c"]})
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:
@@ -588,6 +603,42 @@ def test_confirm_default_no_pin_mode():
         check("nopin_post_ok", code == 200 and body.get("ok") is True, (code, body))
         check("nopin_marker", os.path.isfile(
             os.path.join(tmp, ".gigacode", "approvals", "card", "contract.ok")))
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+        shutil.rmtree(tmp, ignore_errors=True)
+        if orig is None: os.environ.pop("GIGACODE_ROOT", None)
+        else: os.environ["GIGACODE_ROOT"] = orig
+
+
+def test_confirm_missing_artifact():
+    """Carried fix: write_approval raises ValueError (Russian message) when the
+    bound artifact is missing. do_POST must turn that into a clean 400 JSON
+    response, not tear down the connection (send_error() puts the message into
+    the latin-1-only HTTP status line -> UnicodeEncodeError on Cyrillic text)."""
+    import urllib.request
+    obs = load_mod("observer")
+    # intake exists, but contract.json does NOT -- "contract" is a bound stage.
+    tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
+                            "acceptance": [], "constraints": [], "understanding": "u"})
+    orig = os.environ.get("GIGACODE_ROOT")
+    httpd = None
+    try:
+        os.environ["GIGACODE_ROOT"] = tmp
+        httpd = obs.make_server(0, slug="card", confirm=True, pin=None)
+        port = httpd.server_address[1]
+        import threading
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % port
+        code, body = _post(base, {"stage": "contract", "slug": "card", "pin": ""})
+        check("post_missing_artifact_400", code == 400, (code, body))
+        check("post_missing_artifact_no_marker", not os.path.isfile(
+            os.path.join(tmp, ".gigacode", "approvals", "card", "contract.ok")))
+        journal = os.path.join(tmp, ".gigacode", "logs", "decisions.jsonl")
+        check("post_missing_artifact_no_journal", not os.path.isfile(journal))
+        # the connection must still be usable (no torn-down socket)
+        with urllib.request.urlopen(base + "/api/config", timeout=5) as r:
+            check("post_missing_artifact_conn_alive", r.status == 200)
     finally:
         if httpd is not None:
             httpd.shutdown()
@@ -703,6 +754,7 @@ if __name__ == "__main__":
     test_confirm_disabled_by_default()
     test_confirm_enabled_pin()
     test_confirm_default_no_pin_mode()
+    test_confirm_missing_artifact()
     test_resolve_pin_default_off()
     test_confirm_lockout()
     test_confirm_origin()

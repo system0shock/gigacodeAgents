@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for the hook router. Run from the repo root: python scripts/test_router.py"""
+import hashlib
 import json
 import os
 import shutil
@@ -220,6 +221,10 @@ def main():
     fourth = run_router("Stop", payload, router=tmp_router, env=code_env)
     check("stop_budget_first_block", first["decision"] == "block", first)
     check("stop_budget_second_block", second["decision"] == "block", second)
+    # P2.4c: budget exhausted (count 2 == budget 2) -> advisory tail appended to
+    # reason; the block itself is unaffected (still block, checked above).
+    check("no_advisory_before_exhaust", "Stop-блоков исчерпан" not in first.get("reason", ""), first)
+    check("advisory_on_exhaust", "Stop-блоков исчерпан" in second.get("reason", ""), second)
     # No degrade-to-allow: the third (and every later) consecutive block blocks.
     check("stop_budget_third_still_blocks",
           third["decision"] == "block" and "systemMessage" not in third, third)
@@ -806,6 +811,73 @@ def main():
     check("ji_stop_feature_empty", final2.get("feature") == "", final2)
     check("ji_stop_agent_empty", final2.get("agent") == "", final2)
     shutil.rmtree(tmp2, ignore_errors=True)
+
+    # 26. P2.4a: an `ask` from gate_scope_guard increments overshoot:<session> in
+    # router-state (so gate_verdict can read a number instead of re-scanning the
+    # journal). Fixture: an active APPROVED contract (uncommitted, valid sha256
+    # marker per Task 2/3's pattern) whose scope_globs do NOT cover the edited
+    # path -> gate_scope_guard asks.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "stop_block_budget": 2, "routes": [
+            {"event": "PreToolUse",
+             "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+             "gates": ["gate_scope_guard"]}
+        ]}, handle)
+    scope_fix = tempfile.mkdtemp(prefix="osh-fix-")
+    cdir = os.path.join(scope_fix, "docs", "development", "card")
+    os.makedirs(cdir)
+    cpath = os.path.join(cdir, "contract.json")
+    with open(cpath, "w", encoding="utf-8") as handle:
+        json.dump({"feature": "card", "status": "active",
+                   "scope_globs": ["src/cards/**"], "modules": ["cards"]}, handle)
+    adir = os.path.join(scope_fix, ".gigacode", "approvals", "card")
+    os.makedirs(adir)
+    with open(cpath, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    with open(os.path.join(adir, "contract.ok"), "w", encoding="utf-8") as handle:
+        json.dump({"stage": "contract", "slug": "card", "via": "cli",
+                   "sha256": digest}, handle)
+    subprocess.run(["git", "init", "-q"], cwd=scope_fix,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    payload = {"tool_name": "Edit", "session_id": "t-osh",
+               "tool_input": {"file_path": "src/payments/x.py"}}
+    result = run_router("PreToolUse", payload, router=tmp_router,
+                        env={"GIGACODE_ROOT": scope_fix})
+    check("overshoot_ask", result["decision"] == "ask", result)
+    state_file = os.path.join(os.path.dirname(os.path.dirname(tmp_router)), "logs", "router-state.json")
+    with open(state_file, encoding="utf-8") as handle:
+        state = json.load(handle)
+    check("overshoot_counted", state.get("overshoot:t-osh") == 1, state)
+    shutil.rmtree(scope_fix, ignore_errors=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    # 27. P2.5: SessionStart rotates a bloated journal; non-SessionStart leaves
+    # it alone. Counters no longer depend on journal completeness (P2.4), so a
+    # size-capped single-generation rotation is safe.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "journal_max_bytes": 500, "routes": []}, handle)
+    logs = os.path.join(os.path.dirname(os.path.dirname(tmp_router)), "logs")
+    os.makedirs(logs, exist_ok=True)
+    jpath = os.path.join(logs, "decisions.jsonl")
+    with open(jpath, "w", encoding="utf-8") as handle:
+        handle.write('{"kind": "gate"}\n' * 100)   # ~1.7 KB > 500
+    run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+               router=tmp_router)
+    check("no_rotation_off_sessionstart",
+          not os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    run_router("SessionStart", {}, router=tmp_router)
+    check("rotated_archive_exists",
+          os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    with open(jpath, encoding="utf-8") as handle:
+        fresh = handle.read()
+    check("fresh_journal_marks_rotation", '"journal_rotated"' in fresh, fresh[:200])
+    # under cap - no repeat rotation
+    run_router("SessionStart", {}, router=tmp_router)
+    with open(os.path.join(logs, "decisions.1.jsonl"), encoding="utf-8") as handle:
+        check("under_cap_untouched", '"kind": "gate"' in handle.read())
+    shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"\nAll {PASSED} router checks passed")
 

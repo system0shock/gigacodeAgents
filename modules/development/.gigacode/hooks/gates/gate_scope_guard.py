@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 _EXCLUDED_PREFIXES = ("openspec/", "docs/", ".gigacode/")
 
@@ -38,20 +39,26 @@ def _is_product_code(path):
 def active_scope():
     """Union of scope_globs across active, APPROVED contracts.
 
+    'active' here means the same as gate_stage_order's: an uncommitted change
+    under the task's tree (docs/development/<slug>/ or openspec/changes/<slug>/)
+    — a committed/completed feature must not arm the guard nor whitelist its
+    scope globs (P2.2).
+
     Returns (globs, active): active is True iff at least one frozen contract
-    exists, which is what arms the guard."""
+    of a currently-active slug exists, which is what arms the guard."""
     base = os.path.join(_lib.root(), "docs", "development")
-    approvals = os.path.join(_lib.root(), ".gigacode", "approvals")
     globs, active = [], False
     try:
         slugs = os.listdir(base)
     except OSError:
         return globs, active
+    current = _stage.active_slugs()
     for slug in slugs:
+        if slug not in current:
+            continue  # completed/committed task: must not arm the guard (P2.2)
         contract = os.path.join(base, slug, "contract.json")
-        marker = os.path.join(approvals, slug, "contract.ok")
-        if not (os.path.isfile(contract) and os.path.isfile(marker)):
-            continue  # only a human-approved (frozen) contract arms the guard
+        if not (os.path.isfile(contract) and _stage.marker_valid(slug, "contract")):
+            continue  # only a valid (hash-bound) approval arms the guard
         try:
             with open(contract, "r", encoding="utf-8") as handle:
                 data = json.load(handle)

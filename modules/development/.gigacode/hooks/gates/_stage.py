@@ -29,6 +29,45 @@ def approvals_dir():
     return os.path.join(_lib.root(), ".gigacode", "approvals")
 
 
+# P2.1: stages whose approval marker is BOUND to an artifact's content. A bound
+# marker carries sha256 of the artifact at confirm time; it stays valid only
+# while the artifact is byte-identical. Editing the artifact (or reusing the
+# slug for a new task) invalidates the marker -> the checkpoint re-arms.
+APPROVAL_ARTIFACTS = {
+    "intake": "docs/development/<slug>/intake.json",
+    "contract": "docs/development/<slug>/contract.json",
+}
+
+
+def approval_artifact(stage, slug):
+    """Absolute path of the artifact a stage's approval binds to, or None."""
+    rel = APPROVAL_ARTIFACTS.get(stage)
+    return artifact_path(rel, slug) if rel else None
+
+
+def marker_valid(slug, stage):
+    """THE single definition of "this approval marker counts".
+
+    Bound stages: marker JSON must carry sha256 equal to the artifact's current
+    hash (pre-P2 markers without sha256 are invalid -> one-time re-confirm
+    after upgrade). Unbound stages: marker presence suffices."""
+    marker = os.path.join(approvals_dir(), slug, stage + ".ok")
+    try:
+        with open(marker, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False  # malformed marker (valid JSON, not an object) -> invalid
+    target = approval_artifact(stage, slug)
+    if target is None:
+        return True
+    stored = data.get("sha256")
+    if not isinstance(stored, str) or not stored:
+        return False
+    return stored == _lib.file_sha256(target)
+
+
 def norm(p):
     p = str(p).replace("\\", "/")
     return p[2:] if p.startswith("./") else p
@@ -78,6 +117,22 @@ def in_flow_tree(path):
     return bool(DEV_SLUG_RE.search(path) or OSX_SLUG_RE.search(path))
 
 
+def active_slugs():
+    """Slugs with an uncommitted change under docs/development/<slug>/ or
+    openspec/changes/<slug>/ — the CURRENT task(s). THE shared definition of
+    task activity (gate_stage_order Stop-invariant AND gate_scope_guard arming
+    use it; same boundary, no drift). Calls git via _lib.git_changed_paths —
+    NEVER call from projection/observer paths (read-only contract)."""
+    slugs = set()
+    for p in _lib.git_changed_paths():
+        norm_p = p.replace("\\", "/")
+        for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
+            m = rx.search(norm_p)
+            if m:
+                slugs.add(m.group(1))
+    return slugs
+
+
 def target_stage(path, stages):
     """First stage whose writes-glob matches the path; None if ungoverned."""
     for st in stages:
@@ -101,8 +156,7 @@ def predicate_holds(pred, slug, cfg):
     ptype = pred.get("type")
     if ptype == "approval":
         stage = pred.get("stage", "")
-        marker = os.path.join(approvals_dir(), slug, stage + ".ok")
-        return os.path.isfile(marker), "approval:" + stage
+        return marker_valid(slug, stage), "approval:" + stage
     if ptype == "file_exists":
         target = artifact_path(pred.get("artifact", ""), slug)
         return os.path.isfile(target), "file_exists:" + pred.get("artifact", "")
@@ -113,7 +167,23 @@ def predicate_holds(pred, slug, cfg):
                 data = json.load(handle)
         except (OSError, json.JSONDecodeError):
             return False, "verdict:pass"
-        return data.get("result") == "pass", "verdict:pass"
+        if data.get("result") != "pass":
+            return False, "verdict:pass"
+        # P2.3 freshness: the verdict binds the code state it tested (a map of
+        # changed-file hashes). Re-hash the STORED paths only — no git here
+        # (projection/observer call this; read-only contract). A legacy verdict
+        # without `tree` is invalid. Residual: a file changed after the verdict
+        # that was not in the map is caught at the next Stop, when gate_verdict
+        # re-produces the verdict from a real run.
+        tree = data.get("tree")
+        if not isinstance(tree, dict):
+            return False, "verdict:stale"
+        for rel, digest in tree.items():
+            current = _lib.file_sha256(
+                os.path.join(_lib.root(), *str(rel).split("/"))) or "absent"
+            if current != digest:
+                return False, "verdict:stale"
+        return True, "verdict:pass"
     if ptype == "intake_complete":
         # WI-20/ADR-7: the questions are DERIVED from the empty required fields of
         # intake.json (per task_type), not from prompt keyword-sniffing. An absent/

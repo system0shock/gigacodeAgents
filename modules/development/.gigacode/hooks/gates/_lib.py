@@ -7,6 +7,7 @@ Each gate imports this module after putting the gates directory on sys.path:
     import _lib
 """
 import fnmatch
+import hashlib
 import json
 import os
 import shlex
@@ -50,6 +51,27 @@ def load_quality_gates():
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def load_router_config():
+    """router.config.json as a dict ({} on any trouble) — for gates that need
+    router-level knobs (stop_block_budget) without hardcoding defaults twice."""
+    path = os.path.join(root(), ".gigacode", "hooks", "router.config.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def file_sha256(path):
+    """Hex sha256 of a file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def _norm_path(value):
@@ -242,6 +264,18 @@ def changed_code_files():
     return [p for p in git_changed_paths()
             if p.endswith(CODE_SUFFIXES)
             and not p.startswith(("openspec/", "docs/", ".gigacode/"))]
+
+
+def code_tree():
+    """{repo-rel path: sha256|"absent"} over changed_code_files(). The verdict
+    stores this map; the verdict_pass predicate re-hashes the STORED paths only
+    (pure file reads, no git) so projection/observer stay read-only. Residual:
+    a file changed after the verdict that was not in the map escapes the
+    predicate until the next Stop re-produces the verdict."""
+    tree = {}
+    for p in changed_code_files():
+        tree[p] = file_sha256(os.path.join(root(), *p.split("/"))) or "absent"
+    return tree
 
 
 def stdin_event():

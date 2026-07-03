@@ -1,6 +1,7 @@
 {
   "version": 1,
   "stop_block_budget": 2,
+  "journal_max_bytes": 5242880,
   "feature_patterns": [
     "(?:^|/)docs/development/([^/]+)/",
     "(?:^|/)openspec/changes/([^/]+)/"

@@ -5,6 +5,7 @@ Run from modules/development:  python scripts/test_verdict.py
 Each test builds a throwaway git repo (so git_changed_paths sees the tree) with a
 fake test command whose exit code is controllable, runs the Stop gate against it
 via the GIGACODE_ROOT override, and inspects the produced verdict.json."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,7 +63,11 @@ def make_repo(test_exit=0, with_tasks=True, with_code=True, test_command=None,
     if with_code:
         cd = os.path.join(tmp, "src", "cards")
         os.makedirs(cd)
-        with open(os.path.join(cd, "CardService.kt"), "w", encoding="utf-8") as h:
+        # newline="": literal bytes, so the sha256 test_pass compares against
+        # (over the same string's utf-8 bytes) matches what's on disk on
+        # Windows too (plain text mode would translate \n -> \r\n on write).
+        with open(os.path.join(cd, "CardService.kt"), "w", encoding="utf-8",
+                  newline="") as h:
             h.write("class CardService\n")
     if state is not None:
         with open(os.path.join(tmp, ".gigacode", "logs", "router-state.json"),
@@ -120,6 +125,25 @@ def test_pass():
         check("verdict_modules_touched", v["risk"]["modules_touched"] >= 1, v["risk"])
         check("verdict_out_of_contract_null", v["risk"]["out_of_contract_files"] is None, v["risk"])
         check("verdict_overshoot_zero", v["risk"]["overshoot_asks"] == 0, v["risk"])
+        # P2.3: pass verdict carries a tree of changed-code-file hashes
+        expect_hash = hashlib.sha256(b"class CardService\n").hexdigest()
+        check("verdict_tree_dict", isinstance(v.get("tree"), dict), v.get("tree"))
+        check("verdict_tree_key", "src/cards/CardService.kt" in v["tree"], v["tree"])
+        check("verdict_tree_hash",
+              v["tree"]["src/cards/CardService.kt"] == expect_hash, v["tree"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verdict_tree_no_code():
+    """No changed code files -> tree is an empty (but present) map."""
+    g = load_gate("gate_verdict")
+    root = make_repo(test_exit=0, with_code=False)
+    try:
+        with root_at(root):
+            g.run(stop_event())
+        v = read_verdict(root)
+        check("verdict_tree_empty_dict", v.get("tree") == {}, v.get("tree"))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -218,12 +242,107 @@ def test_out_of_contract():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_overshoot_from_state_and_budget_from_config():
+    # P2.4: _overshoot_asks reads the router-state counter directly, and
+    # _budget_left's budget comes from router.config.json (not a hardcoded 2).
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-p24-")   # functions only need root()
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"overshoot:s1": 3, "stop:s1": 1}, h)
+    hooks = os.path.join(tmp, ".gigacode", "hooks")
+    os.makedirs(hooks, exist_ok=True)
+    with open(os.path.join(hooks, "router.config.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop_block_budget": 5}, h)
+    try:
+        with root_at(tmp):
+            event = {"session_id": "s1"}
+            check("overshoot_from_state", g._overshoot_asks(event) == 3, g._overshoot_asks(event))
+            check("budget_from_config", g._budget_left(event) == 4, g._budget_left(event))  # 5 - 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_overshoot_fallback_journal_scan():
+    # P2.4: with no overshoot:<session> key in state (one-time migration case),
+    # _overshoot_asks falls back to a session-filtered journal scan.
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-p24-fallback-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({}, h)  # no overshoot key -> forces the fallback path
+    journal_path = os.path.join(logs, "decisions.jsonl")
+    with open(journal_path, "w", encoding="utf-8") as h:
+        h.write(json.dumps({"kind": "gate", "gate": "gate_scope_guard",
+                            "decision": "ask", "session_id": "s1"}) + "\n")
+        h.write(json.dumps({"kind": "gate", "gate": "gate_scope_guard",
+                            "decision": "ask", "session_id": "other"}) + "\n")
+    try:
+        with root_at(tmp):
+            check("overshoot_fallback_session_filtered",
+                  g._overshoot_asks({"session_id": "s1"}) == 1,
+                  g._overshoot_asks({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_overshoot_seeded_dropped():
+    # Anti-seeding defense: hand-seeded out-of-window overshoot (e.g., 99) must be
+    # dropped by _read_state's clamp, forcing fallback to journal scan (0 if no journal).
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-seeded-overshoot-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    # Seed an out-of-window value (99 > 10 limit)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"overshoot:s1": 99}, h)
+    # No journal -> fallback returns 0
+    try:
+        with root_at(tmp):
+            check("overshoot_seeded_dropped",
+                  g._overshoot_asks({"session_id": "s1"}) == 0,
+                  g._overshoot_asks({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_budget_seeded_dropped():
+    # Anti-seeding defense: hand-seeded out-of-window stop count (e.g., -3) must be
+    # dropped by _read_state's clamp, so full budget remains.
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-seeded-budget-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    hooks = os.path.join(tmp, ".gigacode", "hooks")
+    os.makedirs(hooks, exist_ok=True)
+    # Seed an out-of-window stop count (-3 < 0 limit)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop:s1": -3}, h)
+    with open(os.path.join(hooks, "router.config.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop_block_budget": 2}, h)
+    try:
+        with root_at(tmp):
+            # Dropped stop:-3 -> count clamped to 0 -> budget_left = 2 - 0 = 2 (full)
+            check("budget_seeded_dropped",
+                  g._budget_left({"session_id": "s1"}) == 2,
+                  g._budget_left({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_pass()
+    test_verdict_tree_no_code()
     test_fail()
     test_no_production()
     test_mechanical_risk_fields()
     test_out_of_contract()
+    test_overshoot_from_state_and_budget_from_config()
+    test_overshoot_fallback_journal_scan()
+    test_overshoot_seeded_dropped()
+    test_budget_seeded_dropped()
     print(f"\nAll {PASSED} verdict checks passed")
 
 
