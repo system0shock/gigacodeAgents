@@ -39,15 +39,23 @@ def _is_product_code(path):
 def active_scope():
     """Union of scope_globs across active, APPROVED contracts.
 
+    'active' here means the same as gate_stage_order's: an uncommitted change
+    under the task's tree (docs/development/<slug>/ or openspec/changes/<slug>/)
+    — a committed/completed feature must not arm the guard nor whitelist its
+    scope globs (P2.2).
+
     Returns (globs, active): active is True iff at least one frozen contract
-    exists, which is what arms the guard."""
+    of a currently-active slug exists, which is what arms the guard."""
     base = os.path.join(_lib.root(), "docs", "development")
     globs, active = [], False
     try:
         slugs = os.listdir(base)
     except OSError:
         return globs, active
+    current = _stage.active_slugs()
     for slug in slugs:
+        if slug not in current:
+            continue  # completed/committed task: must not arm the guard (P2.2)
         contract = os.path.join(base, slug, "contract.json")
         if not (os.path.isfile(contract) and _stage.marker_valid(slug, "contract")):
             continue  # only a valid (hash-bound) approval arms the guard

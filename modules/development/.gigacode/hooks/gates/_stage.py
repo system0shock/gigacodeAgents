@@ -117,6 +117,22 @@ def in_flow_tree(path):
     return bool(DEV_SLUG_RE.search(path) or OSX_SLUG_RE.search(path))
 
 
+def active_slugs():
+    """Slugs with an uncommitted change under docs/development/<slug>/ or
+    openspec/changes/<slug>/ — the CURRENT task(s). THE shared definition of
+    task activity (gate_stage_order Stop-invariant AND gate_scope_guard arming
+    use it; same boundary, no drift). Calls git via _lib.git_changed_paths —
+    NEVER call from projection/observer paths (read-only contract)."""
+    slugs = set()
+    for p in _lib.git_changed_paths():
+        norm_p = p.replace("\\", "/")
+        for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
+            m = rx.search(norm_p)
+            if m:
+                slugs.add(m.group(1))
+    return slugs
+
+
 def target_stage(path, stages):
     """First stage whose writes-glob matches the path; None if ungoverned."""
     for st in stages:

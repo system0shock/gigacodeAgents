@@ -34,20 +34,6 @@ ESCAPE = ('If stages.json itself is broken, set "disableAllHooks": true in '
           ".gigacode/settings.json temporarily and report the issue.")
 
 
-def _active_slugs():
-    """Slugs with an uncommitted change under docs/development/<slug>/ or
-    openspec/changes/<slug>/ — the CURRENT task(s). Scoping to changed paths
-    avoids false-blocking on stale, already-completed task dirs."""
-    slugs = set()
-    for p in _lib.git_changed_paths():
-        norm = p.replace("\\", "/")
-        for rx in (_stage.DEV_SLUG_RE, _stage.OSX_SLUG_RE):
-            m = rx.search(norm)
-            if m:
-                slugs.add(m.group(1))
-    return slugs
-
-
 def _concrete(glob, slug):
     """Resolve a writes-glob to a slug-concrete relative path (the '*' segment is
     the slug)."""
@@ -81,7 +67,7 @@ def _stop_invariant():
     slips past it. Here a present stage artifact whose entry_requires are unmet,
     or changed source code without an approved contract covering it, blocks Stop —
     so the flow cannot be COMPLETED out of order regardless of write channel."""
-    active = _active_slugs()
+    active = _stage.active_slugs()
     try:
         doc = _stage.load_doc()
     except (OSError, json.JSONDecodeError, ValueError) as exc:

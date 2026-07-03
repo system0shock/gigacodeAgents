@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,6 +54,8 @@ def make_root(contracts=None, approved=None):
                 payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
         with open(os.path.join(ad, "contract.ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
+    subprocess.run(["git", "init", "-q"], cwd=tmp,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return tmp
 
 
@@ -162,9 +165,55 @@ def test_stale_marker_disarms():
         pass  # root_at удаляет tmp
 
 
+def test_completed_feature_disarms():
+    """P2.2: закоммиченная (завершённая) фича не взводит гард и не отбеливает
+    scope новых задач."""
+    g = load_gate("gate_scope_guard")
+    tmp = make_root(contracts={"card": CARD}, approved=["card"])
+    try:
+        subprocess.run(["git", "add", "-A"], cwd=tmp,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "done"], cwd=tmp,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with root_at(tmp):
+            # нет активных задач -> гард спит, любой код-путь allow
+            check("committed_disarms",
+                  g.run(ev("src/other/x.py"))["decision"] == "allow")
+    finally:
+        pass
+
+
+def test_active_plus_completed():
+    """Активная задача взводит гард СВОИМ scope; завершённая не добавляет глобов."""
+    g = load_gate("gate_scope_guard")
+    tmp = make_root(contracts={"card": CARD, "pay": PAY},
+                    approved=["card", "pay"])
+    try:
+        # закоммитить всё, затем "оживить" pay незакоммиченным изменением
+        subprocess.run(["git", "add", "-A"], cwd=tmp,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "base"], cwd=tmp,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        note = os.path.join(tmp, "docs", "development", "pay", "journal.md")
+        with open(note, "w", encoding="utf-8") as h:
+            h.write("wip")
+        with root_at(tmp):
+            check("active_in_scope_allow",
+                  g.run(ev("src/payments/x.py"))["decision"] == "allow")
+            # src/cards/** — scope ЗАВЕРШЁННОЙ card: не отбеливает
+            check("completed_scope_not_whitelisted",
+                  g.run(ev("src/cards/y.py"))["decision"] == "ask")
+    finally:
+        pass
+
+
 def main():
     test_scope()
     test_stale_marker_disarms()
+    test_completed_feature_disarms()
+    test_active_plus_completed()
     print(f"\nAll {PASSED} scope_guard checks passed")
 
 
