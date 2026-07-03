@@ -852,6 +852,33 @@ def main():
     shutil.rmtree(scope_fix, ignore_errors=True)
     shutil.rmtree(tmp, ignore_errors=True)
 
+    # 27. P2.5: SessionStart rotates a bloated journal; non-SessionStart leaves
+    # it alone. Counters no longer depend on journal completeness (P2.4), so a
+    # size-capped single-generation rotation is safe.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "journal_max_bytes": 500, "routes": []}, handle)
+    logs = os.path.join(os.path.dirname(os.path.dirname(tmp_router)), "logs")
+    os.makedirs(logs, exist_ok=True)
+    jpath = os.path.join(logs, "decisions.jsonl")
+    with open(jpath, "w", encoding="utf-8") as handle:
+        handle.write('{"kind": "gate"}\n' * 100)   # ~1.7 KB > 500
+    run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+               router=tmp_router)
+    check("no_rotation_off_sessionstart",
+          not os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    run_router("SessionStart", {}, router=tmp_router)
+    check("rotated_archive_exists",
+          os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    with open(jpath, encoding="utf-8") as handle:
+        fresh = handle.read()
+    check("fresh_journal_marks_rotation", '"journal_rotated"' in fresh, fresh[:200])
+    # under cap - no repeat rotation
+    run_router("SessionStart", {}, router=tmp_router)
+    with open(os.path.join(logs, "decisions.1.jsonl"), encoding="utf-8") as handle:
+        check("under_cap_untouched", '"kind": "gate"' in handle.read())
+    shutil.rmtree(tmp, ignore_errors=True)
+
     print(f"\nAll {PASSED} router checks passed")
 
 

@@ -327,6 +327,23 @@ def emit(event_name, final):
     print(json.dumps(to_wire(event_name, final), ensure_ascii=False))
 
 
+def rotate_journal(config):
+    """P2.5: size-capped rotation at SessionStart. One archived generation
+    (decisions.1.jsonl, overwritten); counters no longer depend on journal
+    completeness (P2.4), and projection/observer read only the active file
+    (read_from_offset re-reads from 0 on shrink)."""
+    cap = config.get("journal_max_bytes", 5 * 1024 * 1024)
+    if not isinstance(cap, int) or cap <= 0:
+        cap = 5 * 1024 * 1024
+    try:
+        if os.path.getsize(JOURNAL_PATH) <= cap:
+            return
+        os.replace(JOURNAL_PATH, os.path.join(LOGS_DIR, "decisions.1.jsonl"))
+    except OSError:
+        return  # missing/locked journal must never break routing
+    journal({"kind": "journal_rotated", "max_bytes": cap})
+
+
 def main():
     # Ensure UTF-8 output even on Windows where the console codepage may differ
     if hasattr(sys.stdout, "reconfigure"):
@@ -365,6 +382,9 @@ def main():
 
     global _IDENTITY  # WI-2: stamp every subsequent journal record for this run
     _IDENTITY = identity_of(event, config.get("feature_patterns", []))
+
+    if event_name == "SessionStart":
+        rotate_journal(config)
 
     try:
         final = decide(event, event_name, tool_name, config)
