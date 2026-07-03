@@ -12,8 +12,9 @@
   ASCII/English. Артефакты OpenSpec-change — по-английски (rules/language-policy.md).
 - Search before create: `mcp__serena__find_symbol` → fallback `rg`; результат
   поиска фиксируй в `docs/development/<slug>/journal.md`.
-- `journal.md` читай хвостом (`python .gigacode/hooks/projection.py --tail 20`),
-  не целиком; большие артефакты — по секциям.
+- `docs/development/<slug>/journal.md` читай хвостом (последние ~50 строк файла),
+  не целиком; большие артефакты — по секциям. Журнал решений гейтов смотри через
+  `python .gigacode/hooks/projection.py --tail 20`.
 - Observer/projection — read-only инструменты человека и главной сессии;
   из сабагентов их не запускать.
 
@@ -27,6 +28,9 @@
 | Module map | `.gigacode/context/module-map.md` существует | перегенерировать: `python scripts/build_module_map.py` |
 
 ## Модели по ролям
+
+(Guidance для деплоя: тиры назначаются в frontmatter агентов / конфиге раннера —
+в шаблоне все `model: inherit`.)
 
 - Главная сессия — оркестратор: intake, contract, план, диспатч, delivery-handoff;
   контекст держит компактным, код сама не пишет.

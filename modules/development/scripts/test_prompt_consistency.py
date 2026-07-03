@@ -95,7 +95,7 @@ check("coder_scope_globs_rule", "scope_globs" in coder,
 # 11. AGENTS.md: cross-cutting контракт существует и несёт обязательные секции (P3.1)
 agents_md = read("AGENTS.md")
 for section in ("Сквозные инварианты", "Матрица опциональных инструментов",
-                "Триггеры делегирования", "Экономия контекста"):
+                "Модели по ролям", "Триггеры делегирования", "Экономия контекста"):
     check("agents_md_section:" + section, section in agents_md, section)
 # и инжектится гейтом
 check("agents_md_injected", "AGENTS_FILE" in inject,
@@ -109,10 +109,13 @@ check("skill_economy_tail", "--tail" in skill)
 check("skill_no_10k_limit", "10,000 characters" not in skill)
 
 # 14. opsx-команды — тонкие указатели на скилл, не копии (P3.3)
-for cmd in ("opsx-propose", "opsx-apply", "opsx-archive", "opsx-explore", "opsx-sync"):
+OPSX_SKILLS = {"opsx-propose": "openspec-propose", "opsx-apply": "openspec-apply-change",
+               "opsx-archive": "openspec-archive-change", "opsx-explore": "openspec-explore",
+               "opsx-sync": "openspec-sync-specs"}
+for cmd, skill_name in OPSX_SKILLS.items():
     body = read(os.path.join(".gigacode", "commands", cmd + ".toml"))
     check("opsx_thin_size:" + cmd, len(body) < 1500, "%d chars" % len(body))
-    check("opsx_uses_skill:" + cmd, "Use the" in body, cmd)
+    check("opsx_uses_skill:" + cmd, "Use the `%s` skill" % skill_name in body, cmd)
 
 # 15. Языковая политика явно фиксирует EN для OpenSpec-артефактов (P3.4)
 lang = read(os.path.join("rules", "language-policy.md"))
