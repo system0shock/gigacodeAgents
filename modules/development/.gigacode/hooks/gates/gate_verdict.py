@@ -79,7 +79,11 @@ def _read_state():
             state = json.load(handle)
     except (OSError, json.JSONDecodeError):
         return {}
-    return state if isinstance(state, dict) else {}
+    if not isinstance(state, dict):
+        return {}
+    # Same anti-seeding window as router.load_state (distrust agent-writable
+    # counters): keep only small non-negative ints.
+    return {k: v for k, v in state.items() if isinstance(v, int) and 0 <= v <= 10}
 
 
 def _budget_left(event):

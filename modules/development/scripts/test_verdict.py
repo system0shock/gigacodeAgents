@@ -288,6 +288,50 @@ def test_overshoot_fallback_journal_scan():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_overshoot_seeded_dropped():
+    # Anti-seeding defense: hand-seeded out-of-window overshoot (e.g., 99) must be
+    # dropped by _read_state's clamp, forcing fallback to journal scan (0 if no journal).
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-seeded-overshoot-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    # Seed an out-of-window value (99 > 10 limit)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"overshoot:s1": 99}, h)
+    # No journal -> fallback returns 0
+    try:
+        with root_at(tmp):
+            check("overshoot_seeded_dropped",
+                  g._overshoot_asks({"session_id": "s1"}) == 0,
+                  g._overshoot_asks({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_budget_seeded_dropped():
+    # Anti-seeding defense: hand-seeded out-of-window stop count (e.g., -3) must be
+    # dropped by _read_state's clamp, so full budget remains.
+    g = load_gate("gate_verdict")
+    tmp = tempfile.mkdtemp(prefix="verdict-seeded-budget-")
+    logs = os.path.join(tmp, ".gigacode", "logs")
+    os.makedirs(logs, exist_ok=True)
+    hooks = os.path.join(tmp, ".gigacode", "hooks")
+    os.makedirs(hooks, exist_ok=True)
+    # Seed an out-of-window stop count (-3 < 0 limit)
+    with open(os.path.join(logs, "router-state.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop:s1": -3}, h)
+    with open(os.path.join(hooks, "router.config.json"), "w", encoding="utf-8") as h:
+        json.dump({"stop_block_budget": 2}, h)
+    try:
+        with root_at(tmp):
+            # Dropped stop:-3 -> count clamped to 0 -> budget_left = 2 - 0 = 2 (full)
+            check("budget_seeded_dropped",
+                  g._budget_left({"session_id": "s1"}) == 2,
+                  g._budget_left({"session_id": "s1"}))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_pass()
     test_verdict_tree_no_code()
@@ -297,6 +341,8 @@ def main():
     test_out_of_contract()
     test_overshoot_from_state_and_budget_from_config()
     test_overshoot_fallback_journal_scan()
+    test_overshoot_seeded_dropped()
+    test_budget_seeded_dropped()
     print(f"\nAll {PASSED} verdict checks passed")
 
 
