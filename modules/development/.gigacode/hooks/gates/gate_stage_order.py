@@ -62,8 +62,7 @@ def _approved_contract_scope(slug, cfg):
         complete, _ = _stage.predicate_holds({"type": "contract_complete"}, slug, cfg)
     except ValueError:
         complete = False
-    marker = os.path.join(_stage.approvals_dir(), slug, "contract.ok")
-    if not (complete and os.path.isfile(marker)):
+    if not (complete and _stage.marker_valid(slug, "contract")):
         return [], False
     try:
         with open(_stage.artifact_path("docs/development/<slug>/contract.json", slug),
@@ -167,8 +166,7 @@ def run(event):
         glob = rule.get("glob", "")
         if glob and _lib.matches_globs(path, [glob]):
             fslug = _stage.slug_from_path(path)
-            marker = os.path.join(_stage.approvals_dir(), fslug, rule.get("approval", "") + ".ok")
-            if fslug and os.path.isfile(marker):
+            if fslug and _stage.marker_valid(fslug, rule.get("approval", "")):
                 return {"decision": "block", "reason": (
                     "'%s' заморожен после подтверждения (approval:%s). Правка = "
                     "amend: нужно повторное подтверждение человеком (удалить "

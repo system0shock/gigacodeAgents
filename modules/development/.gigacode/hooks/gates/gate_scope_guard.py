@@ -22,6 +22,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 _EXCLUDED_PREFIXES = ("openspec/", "docs/", ".gigacode/")
 
@@ -41,7 +42,6 @@ def active_scope():
     Returns (globs, active): active is True iff at least one frozen contract
     exists, which is what arms the guard."""
     base = os.path.join(_lib.root(), "docs", "development")
-    approvals = os.path.join(_lib.root(), ".gigacode", "approvals")
     globs, active = [], False
     try:
         slugs = os.listdir(base)
@@ -49,9 +49,8 @@ def active_scope():
         return globs, active
     for slug in slugs:
         contract = os.path.join(base, slug, "contract.json")
-        marker = os.path.join(approvals, slug, "contract.ok")
-        if not (os.path.isfile(contract) and os.path.isfile(marker)):
-            continue  # only a human-approved (frozen) contract arms the guard
+        if not (os.path.isfile(contract) and _stage.marker_valid(slug, "contract")):
+            continue  # only a valid (hash-bound) approval arms the guard
         try:
             with open(contract, "r", encoding="utf-8") as handle:
                 data = json.load(handle)

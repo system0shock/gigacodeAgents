@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for gate_scope_guard (WI-8): code writes vs the frozen contract
 scope. Run from modules/development:  python scripts/test_scope_guard.py"""
+import hashlib
 import importlib.util
 import json
 import os
@@ -45,8 +46,13 @@ def make_root(contracts=None, approved=None):
     for slug in (approved or []):
         ad = os.path.join(tmp, ".gigacode", "approvals", slug)
         os.makedirs(ad, exist_ok=True)
+        cpath = os.path.join(tmp, "docs", "development", slug, "contract.json")
+        payload = {"stage": "contract", "slug": slug, "via": "cli"}
+        if os.path.isfile(cpath):
+            with open(cpath, "rb") as h:
+                payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
         with open(os.path.join(ad, "contract.ok"), "w", encoding="utf-8") as h:
-            h.write("{}")
+            json.dump(payload, h)
     return tmp
 
 
@@ -139,8 +145,26 @@ def test_scope():
         check("abs_out_of_scope_ask", g.run(ev(abs_out))["decision"] == "ask")
 
 
+def test_stale_marker_disarms():
+    """P2.1: contract.ok с несовпадающим sha256 не взводит гард."""
+    g = load_gate("gate_scope_guard")
+    tmp = make_root(contracts={"card": CARD}, approved=["card"])
+    try:
+        # маркер валидный (approved=["card"] после Step 3 пишет верный sha256):
+        # правка контракта делает его stale
+        p = os.path.join(tmp, "docs", "development", "card", "contract.json")
+        with open(p, "w", encoding="utf-8") as h:
+            json.dump(dict(CARD, scope_globs=["src/other/**"]), h)
+        with root_at(tmp):
+            check("stale_contract_disarms",
+                  g.run(ev("src/payments/x.py"))["decision"] == "allow")
+    finally:
+        pass  # root_at удаляет tmp
+
+
 def main():
     test_scope()
+    test_stale_marker_disarms()
     print(f"\nAll {PASSED} scope_guard checks passed")
 
 

@@ -307,8 +307,13 @@ def test_frozen_after():
     contract = "docs/development/card/contract.json"
     check("contract_writable_before_approval",
           decide(g, contract, stages_obj=frozen) == "allow")
+    # P2.1: the approval marker binds to the artifact's sha256, so a REAL
+    # contract.json must exist for the marker to be valid (unrealistic to
+    # approve an artifact that was never written -> write_approval itself
+    # would refuse it; the fixture must mirror that).
     check("contract_frozen_after_approval",
           decide(g, contract, stages_obj=frozen,
+                 files={"docs/development/card/contract.json": "{}"},
                  approvals=[("contract", "card")]) == "block")
     # freeze is per-slug: another task's contract approval does not freeze this one
     check("contract_freeze_per_slug",
