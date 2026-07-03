@@ -152,14 +152,17 @@ def run(event):
         glob = rule.get("glob", "")
         if glob and _lib.matches_globs(path, [glob]):
             fslug = _stage.slug_from_path(path)
-            if fslug and _stage.marker_valid(fslug, rule.get("approval", "")):
+            appr = rule.get("approval", "")
+            if fslug and _stage.marker_valid(fslug, appr):
                 return {"decision": "block", "reason": (
-                    "'%s' заморожен после подтверждения (approval:%s). Правка = "
-                    "amend: изменить артефакт можно только после повторного "
-                    "подтверждения человеком — маркер привязан к содержимому и "
-                    "после правки станет невалиден, пере-подтверди: "
-                    "python .gigacode/hooks/confirm.py %s %s. %s"
-                    % (path, rule.get("approval"), rule.get("approval"), fslug, ESCAPE))}
+                    "'%s' заморожен: действует подтверждение approval:%s, "
+                    "привязанное к текущему содержимому. Amend-цикл: человек "
+                    "снимает заморозку (удаляет .gigacode/approvals/%s/%s.ok "
+                    "ИЛИ правит артефакт вне сессии агента — маркер станет "
+                    "невалиден автоматически), затем агент вносит правку, "
+                    "затем человек пере-подтверждает: python "
+                    ".gigacode/hooks/confirm.py %s %s. %s"
+                    % (path, appr, fslug, appr, appr, fslug, ESCAPE))}
     stages = doc["stages"]
     cfg = _stage.cfg_from_doc(doc)
     st = _stage.target_stage(path, stages)
