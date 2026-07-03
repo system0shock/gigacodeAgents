@@ -571,7 +571,7 @@ def test_confirm_enabled_pin():
         else: os.environ["GIGACODE_ROOT"] = orig
 
 
-def test_confirm_no_pin_mode():
+def test_confirm_default_no_pin_mode():
     obs = load_mod("observer")
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
                             "acceptance": [], "constraints": [], "understanding": "u"})
@@ -594,6 +594,15 @@ def test_confirm_no_pin_mode():
         shutil.rmtree(tmp, ignore_errors=True)
         if orig is None: os.environ.pop("GIGACODE_ROOT", None)
         else: os.environ["GIGACODE_ROOT"] = orig
+
+
+def test_resolve_pin_default_off():
+    """PIN policy (ревизия 2026-07-02): по умолчанию ВЫКЛ, --pin — явный опт-ин."""
+    obs = load_mod("observer")
+    check("pin_default_off", obs.resolve_pin(True, False) is None)
+    check("pin_needs_confirm", obs.resolve_pin(False, True) is None)
+    pin = obs.resolve_pin(True, True)
+    check("pin_optin_6digits", isinstance(pin, str) and len(pin) == 6 and pin.isdigit(), pin)
 
 
 def test_confirm_lockout():
@@ -693,7 +702,8 @@ if __name__ == "__main__":
     test_doc_route()
     test_confirm_disabled_by_default()
     test_confirm_enabled_pin()
-    test_confirm_no_pin_mode()
+    test_confirm_default_no_pin_mode()
+    test_resolve_pin_default_off()
     test_confirm_lockout()
     test_confirm_origin()
     print(f"\n{PASSED} checks passed")

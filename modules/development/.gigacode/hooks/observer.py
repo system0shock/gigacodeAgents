@@ -8,11 +8,11 @@ READ-ONLY CONTRACT (inherited from projection.py): never writes a file, never
 calls _lib.changed_code_files / git_changed_paths / journal_skip. A third reader
 over projection.py's pure functions. Wall-clock (datetime.now) is read, not a write.
 With --confirm (opt-in) the server additionally writes approval markers via
-confirm.write_approval and journals confirm attempts — the sole write paths,
-PIN-guarded.
+confirm.write_approval and journals confirm attempts — the sole write paths
+(optionally PIN-guarded via --pin).
 
 Usage:
-    python .gigacode/hooks/observer.py [--port 8787] [--slug card] [--confirm [--no-pin]]
+    python .gigacode/hooks/observer.py [--port 8787] [--slug card] [--confirm [--pin]]
 """
 import argparse
 import glob
@@ -521,25 +521,32 @@ def serve(port=8787, slug=None, confirm=False, pin=None):
         httpd.shutdown()
 
 
+def resolve_pin(confirm, pin_enabled):
+    """PIN policy (ревизия 2026-07-02): выключен по умолчанию, --pin — явный
+    опт-ин. Возвращает 6-значный секрет или None."""
+    if not (confirm and pin_enabled):
+        return None
+    import secrets
+    return "%06d" % secrets.randbelow(1000000)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only GigaCode flow web observer.")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--slug", default=None)
     parser.add_argument("--confirm", action="store_true",
                         help="enable POST /api/confirm (human approval endpoint)")
-    parser.add_argument("--no-pin", action="store_true",
-                        help="with --confirm: skip the PIN (operator opt-out)")
+    parser.add_argument("--pin", action="store_true",
+                        help="with --confirm: require a 6-digit PIN (operator opt-in)")
     args = parser.parse_args(argv)
-    pin = None
-    if args.confirm and not args.no_pin:
-        import secrets
-        pin = "%06d" % secrets.randbelow(1000000)
+    pin = resolve_pin(args.confirm, args.pin)
+    if pin is not None:
         sys.stdout.write("confirm PIN: %s  (вводится в браузере; агенту не показывать)\n" % pin)
         sys.stdout.flush()
     elif args.confirm:
-        sys.stdout.write("WARNING: --no-pin — POST /api/confirm без секрета; "
-                         "любой локальный процесс (включая агента) может подтверждать. "
-                         "Осознанный опт-аут оператора.\n")
+        sys.stdout.write("confirm: POST /api/confirm без секрета (PIN по умолчанию выключен; "
+                         "включить: --pin). Любой локальный процесс, включая агента, "
+                         "может подтверждать — см. enforcement-limitations.\n")
         sys.stdout.flush()
     serve(args.port, args.slug, confirm=args.confirm, pin=pin)
     return 0
