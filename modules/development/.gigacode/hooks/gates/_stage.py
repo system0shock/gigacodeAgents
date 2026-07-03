@@ -29,6 +29,43 @@ def approvals_dir():
     return os.path.join(_lib.root(), ".gigacode", "approvals")
 
 
+# P2.1: stages whose approval marker is BOUND to an artifact's content. A bound
+# marker carries sha256 of the artifact at confirm time; it stays valid only
+# while the artifact is byte-identical. Editing the artifact (or reusing the
+# slug for a new task) invalidates the marker -> the checkpoint re-arms.
+APPROVAL_ARTIFACTS = {
+    "intake": "docs/development/<slug>/intake.json",
+    "contract": "docs/development/<slug>/contract.json",
+}
+
+
+def approval_artifact(stage, slug):
+    """Absolute path of the artifact a stage's approval binds to, or None."""
+    rel = APPROVAL_ARTIFACTS.get(stage)
+    return artifact_path(rel, slug) if rel else None
+
+
+def marker_valid(slug, stage):
+    """THE single definition of "this approval marker counts".
+
+    Bound stages: marker JSON must carry sha256 equal to the artifact's current
+    hash (pre-P2 markers without sha256 are invalid -> one-time re-confirm
+    after upgrade). Unbound stages: marker presence suffices."""
+    marker = os.path.join(approvals_dir(), slug, stage + ".ok")
+    try:
+        with open(marker, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return False
+    target = approval_artifact(stage, slug)
+    if target is None:
+        return True
+    stored = data.get("sha256")
+    if not isinstance(stored, str) or not stored:
+        return False
+    return stored == _lib.file_sha256(target)
+
+
 def norm(p):
     p = str(p).replace("\\", "/")
     return p[2:] if p.startswith("./") else p
@@ -101,8 +138,7 @@ def predicate_holds(pred, slug, cfg):
     ptype = pred.get("type")
     if ptype == "approval":
         stage = pred.get("stage", "")
-        marker = os.path.join(approvals_dir(), slug, stage + ".ok")
-        return os.path.isfile(marker), "approval:" + stage
+        return marker_valid(slug, stage), "approval:" + stage
     if ptype == "file_exists":
         target = artifact_path(pred.get("artifact", ""), slug)
         return os.path.isfile(target), "file_exists:" + pred.get("artifact", "")

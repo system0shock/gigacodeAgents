@@ -7,6 +7,7 @@ Each gate imports this module after putting the gates directory on sys.path:
     import _lib
 """
 import fnmatch
+import hashlib
 import json
 import os
 import shlex
@@ -50,6 +51,15 @@ def load_quality_gates():
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def file_sha256(path):
+    """Hex sha256 of a file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
 
 
 def _norm_path(value):
