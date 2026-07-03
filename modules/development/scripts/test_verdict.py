@@ -5,6 +5,7 @@ Run from modules/development:  python scripts/test_verdict.py
 Each test builds a throwaway git repo (so git_changed_paths sees the tree) with a
 fake test command whose exit code is controllable, runs the Stop gate against it
 via the GIGACODE_ROOT override, and inspects the produced verdict.json."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,7 +63,11 @@ def make_repo(test_exit=0, with_tasks=True, with_code=True, test_command=None,
     if with_code:
         cd = os.path.join(tmp, "src", "cards")
         os.makedirs(cd)
-        with open(os.path.join(cd, "CardService.kt"), "w", encoding="utf-8") as h:
+        # newline="": literal bytes, so the sha256 test_pass compares against
+        # (over the same string's utf-8 bytes) matches what's on disk on
+        # Windows too (plain text mode would translate \n -> \r\n on write).
+        with open(os.path.join(cd, "CardService.kt"), "w", encoding="utf-8",
+                  newline="") as h:
             h.write("class CardService\n")
     if state is not None:
         with open(os.path.join(tmp, ".gigacode", "logs", "router-state.json"),
@@ -120,6 +125,25 @@ def test_pass():
         check("verdict_modules_touched", v["risk"]["modules_touched"] >= 1, v["risk"])
         check("verdict_out_of_contract_null", v["risk"]["out_of_contract_files"] is None, v["risk"])
         check("verdict_overshoot_zero", v["risk"]["overshoot_asks"] == 0, v["risk"])
+        # P2.3: pass verdict carries a tree of changed-code-file hashes
+        expect_hash = hashlib.sha256(b"class CardService\n").hexdigest()
+        check("verdict_tree_dict", isinstance(v.get("tree"), dict), v.get("tree"))
+        check("verdict_tree_key", "src/cards/CardService.kt" in v["tree"], v["tree"])
+        check("verdict_tree_hash",
+              v["tree"]["src/cards/CardService.kt"] == expect_hash, v["tree"])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verdict_tree_no_code():
+    """No changed code files -> tree is an empty (but present) map."""
+    g = load_gate("gate_verdict")
+    root = make_repo(test_exit=0, with_code=False)
+    try:
+        with root_at(root):
+            g.run(stop_event())
+        v = read_verdict(root)
+        check("verdict_tree_empty_dict", v.get("tree") == {}, v.get("tree"))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -220,6 +244,7 @@ def test_out_of_contract():
 
 def main():
     test_pass()
+    test_verdict_tree_no_code()
     test_fail()
     test_no_production()
     test_mechanical_risk_fields()

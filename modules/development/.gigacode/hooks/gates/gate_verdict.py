@@ -153,7 +153,7 @@ def produce_for(slug, test_cmd, timeout, event):
         result, findings = "fail", ["test command timed out after %ss" % timeout]
     else:
         result, findings = "fail", ["test command failed (exit %s):\n%s" % (rc, tail)]
-    verdict = {"stage": "verify", "result": result,
+    verdict = {"stage": "verify", "result": result, "tree": _lib.code_tree(),
                "risk": compute_risk(slug, event), "findings": findings}
     _write_verdict(slug, verdict)
     return verdict

@@ -254,6 +254,18 @@ def changed_code_files():
             and not p.startswith(("openspec/", "docs/", ".gigacode/"))]
 
 
+def code_tree():
+    """{repo-rel path: sha256|"absent"} over changed_code_files(). The verdict
+    stores this map; the verdict_pass predicate re-hashes the STORED paths only
+    (pure file reads, no git) so projection/observer stay read-only. Residual:
+    a file changed after the verdict that was not in the map escapes the
+    predicate until the next Stop re-produces the verdict."""
+    tree = {}
+    for p in changed_code_files():
+        tree[p] = file_sha256(os.path.join(root(), *p.split("/"))) or "absent"
+    return tree
+
+
 def stdin_event():
     """CLI entry helper: parse the hook event from stdin (BOM-safe)."""
     try:

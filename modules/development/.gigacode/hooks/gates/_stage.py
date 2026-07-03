@@ -167,7 +167,23 @@ def predicate_holds(pred, slug, cfg):
                 data = json.load(handle)
         except (OSError, json.JSONDecodeError):
             return False, "verdict:pass"
-        return data.get("result") == "pass", "verdict:pass"
+        if data.get("result") != "pass":
+            return False, "verdict:pass"
+        # P2.3 freshness: the verdict binds the code state it tested (a map of
+        # changed-file hashes). Re-hash the STORED paths only — no git here
+        # (projection/observer call this; read-only contract). A legacy verdict
+        # without `tree` is invalid. Residual: a file changed after the verdict
+        # that was not in the map is caught at the next Stop, when gate_verdict
+        # re-produces the verdict from a real run.
+        tree = data.get("tree")
+        if not isinstance(tree, dict):
+            return False, "verdict:stale"
+        for rel, digest in tree.items():
+            current = _lib.file_sha256(
+                os.path.join(_lib.root(), *str(rel).split("/"))) or "absent"
+            if current != digest:
+                return False, "verdict:stale"
+        return True, "verdict:pass"
     if ptype == "intake_complete":
         # WI-20/ADR-7: the questions are DERIVED from the empty required fields of
         # intake.json (per task_type), not from prompt keyword-sniffing. An absent/

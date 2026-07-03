@@ -90,7 +90,11 @@ def make_root(stages_obj, files=None, approvals=None):
     for rel, content in (files or {}).items():
         dest = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "w", encoding="utf-8") as h:
+        # newline="": write the given string's bytes literally. Plain text mode
+        # translates \n -> os.linesep on write (CRLF on Windows), which would
+        # silently desync a fixture's content from a hash computed over the
+        # same string's utf-8 bytes (P2.3 freshness fixtures hash file content).
+        with open(dest, "w", encoding="utf-8", newline="") as h:
             h.write(content)
     for stage, slug in (approvals or []):
         adir = os.path.join(gig, "approvals", slug)
@@ -392,7 +396,7 @@ def test_matrix():
     check("delivery_verdict_pass_allow",
           decide(g, "docs/development/card/pr-summary.md", stages_obj=FULL_STAGES,
                  files={"docs/development/card/verdict.json":
-                        json.dumps({"result": "pass"})}) == "allow")
+                        json.dumps({"result": "pass", "tree": {}})}) == "allow")
 
     # 8b. delivery with missing/corrupt verdict.json -> block (not crash)
     check("delivery_missing_verdict_block",
@@ -607,7 +611,11 @@ def _git_fixture(files=None, approvals=None):
     for rel, content in (files or {}).items():
         dest = os.path.join(tmp, *rel.split("/"))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "w", encoding="utf-8") as h:
+        # newline="": write the given string's bytes literally. Plain text mode
+        # translates \n -> os.linesep on write (CRLF on Windows), which would
+        # silently desync a fixture's content from a hash computed over the
+        # same string's utf-8 bytes (P2.3 freshness fixtures hash file content).
+        with open(dest, "w", encoding="utf-8", newline="") as h:
             h.write(content)
     for stage, slug in (approvals or []):
         ad = os.path.join(gig, "approvals", slug)
@@ -652,7 +660,8 @@ def test_stop_invariant():
     # delivery in order: pr-summary + a passing verdict -> allow
     check("stop_delivery_in_order_allow",
           stop_decide(files={"docs/development/card/pr-summary.md": "done",
-                             "docs/development/card/verdict.json": json.dumps({"result": "pass"})})
+                             "docs/development/card/verdict.json":
+                             json.dumps({"result": "pass", "tree": {}})})
           == "allow")
     # source-ordering: changed code without an approved contract -> block
     check("stop_source_without_contract_block",
@@ -700,6 +709,47 @@ def test_marker_hash_binding():
             cfg = {"intake_required": {}, "contract_required": []}
             ok, _ = st.predicate_holds({"type": "approval", "stage": "intake"}, "card", cfg)
             check("pred_approval_stale_false", ok is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_verdict_freshness():
+    """P2.3: pass-вердикт открывает delivery только пока код не изменился."""
+    st = load_gate("_stage")
+    code = "print('v1')\n"
+    tree = {"src/app.py": hashlib.sha256(code.encode("utf-8")).hexdigest()}
+    verdict = json.dumps({"result": "pass", "tree": tree})
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/verdict.json": verdict,
+                           "src/app.py": code})
+    try:
+        with root_at(tmp):
+            cfg = {"intake_required": {}, "contract_required": []}
+            pred = {"type": "verdict_pass",
+                    "artifact": "docs/development/<slug>/verdict.json"}
+            ok, _ = st.predicate_holds(pred, "card", cfg)
+            check("verdict_fresh_pass", ok is True)
+            # код изменился после вердикта -> stale, delivery закрыта
+            with open(os.path.join(tmp, "src", "app.py"), "w", encoding="utf-8") as h:
+                h.write("print('v2')\n")
+            ok, label = st.predicate_holds(pred, "card", cfg)
+            check("verdict_stale_false", ok is False, label)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_verdict_legacy_no_tree():
+    st = load_gate("_stage")
+    tmp = make_root(stages_obj=FULL_STAGES,
+                    files={"docs/development/card/verdict.json":
+                           '{"result": "pass"}'})
+    try:
+        with root_at(tmp):
+            cfg = {"intake_required": {}, "contract_required": []}
+            ok, _ = st.predicate_holds(
+                {"type": "verdict_pass",
+                 "artifact": "docs/development/<slug>/verdict.json"}, "card", cfg)
+            check("verdict_no_tree_invalid", ok is False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -752,6 +802,8 @@ def main():
     test_write_approval_api()
     test_marker_hash_binding()
     test_marker_legacy_and_missing_artifact()
+    test_verdict_freshness()
+    test_verdict_legacy_no_tree()
     print(f"\nAll {PASSED} stage_order checks passed")
 
 
