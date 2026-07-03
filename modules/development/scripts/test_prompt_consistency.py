@@ -92,4 +92,13 @@ for stage in stages["stages"]:
 check("coder_scope_globs_rule", "scope_globs" in coder,
       "coder.md must warn about the frozen contract scope (P2.6)")
 
+# 11. AGENTS.md: cross-cutting контракт существует и несёт обязательные секции (P3.1)
+agents_md = read("AGENTS.md")
+for section in ("Сквозные инварианты", "Матрица опциональных инструментов",
+                "Триггеры делегирования", "Экономия контекста"):
+    check("agents_md_section:" + section, section in agents_md, section)
+# и инжектится гейтом
+check("agents_md_injected", "AGENTS_FILE" in inject,
+      "gate_context_inject must deliver AGENTS.md at SessionStart")
+
 print("PASSED %d consistency checks" % PASSED)
