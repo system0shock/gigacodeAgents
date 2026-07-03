@@ -7,7 +7,7 @@
 - вопросы к пользователю;
 - сообщения о блокерах;
 - промежуточные и финальные summaries;
-- development plans и investigation notes;
+- development plans и investigation notes (кроме артефактов OpenSpec-change — см. «Артефакты OpenSpec» ниже);
 - review notes и PR notes;
 - описания рисков, rollout и rollback.
 
