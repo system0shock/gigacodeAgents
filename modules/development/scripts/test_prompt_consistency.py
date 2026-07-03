@@ -92,4 +92,33 @@ for stage in stages["stages"]:
 check("coder_scope_globs_rule", "scope_globs" in coder,
       "coder.md must warn about the frozen contract scope (P2.6)")
 
+# 11. AGENTS.md: cross-cutting контракт существует и несёт обязательные секции (P3.1)
+agents_md = read("AGENTS.md")
+for section in ("Сквозные инварианты", "Матрица опциональных инструментов",
+                "Модели по ролям", "Триггеры делегирования", "Экономия контекста"):
+    check("agents_md_section:" + section, section in agents_md, section)
+# и инжектится гейтом
+check("agents_md_injected", "AGENTS_FILE" in inject,
+      "gate_context_inject must deliver AGENTS.md at SessionStart")
+
+# 12. SKILL.md несёт context-economy правила (P3.2: S2/S5/S6)
+check("skill_economy_journal_summary", "итог стадии в" in skill and "journal.md" in skill)
+check("skill_economy_no_src_writes", "не пишет в src/" in skill)
+check("skill_economy_tail", "--tail" in skill)
+# 13. Произвольный 10k-лимит удалён (skills-review №10)
+check("skill_no_10k_limit", "10,000 characters" not in skill)
+
+# 14. opsx-команды — тонкие указатели на скилл, не копии (P3.3)
+OPSX_SKILLS = {"opsx-propose": "openspec-propose", "opsx-apply": "openspec-apply-change",
+               "opsx-archive": "openspec-archive-change", "opsx-explore": "openspec-explore",
+               "opsx-sync": "openspec-sync-specs"}
+for cmd, skill_name in OPSX_SKILLS.items():
+    body = read(os.path.join(".gigacode", "commands", cmd + ".toml"))
+    check("opsx_thin_size:" + cmd, len(body) < 1500, "%d chars" % len(body))
+    check("opsx_uses_skill:" + cmd, "Use the `%s` skill" % skill_name in body, cmd)
+
+# 15. Языковая политика явно фиксирует EN для OpenSpec-артефактов (P3.4)
+lang = read(os.path.join("rules", "language-policy.md"))
+check("language_openspec_en", "OpenSpec" in lang and "по-английски" in lang, "language-policy must settle EN for openspec artifacts")
+
 print("PASSED %d consistency checks" % PASSED)

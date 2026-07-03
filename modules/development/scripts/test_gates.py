@@ -170,6 +170,28 @@ def test_context_inject():
         check("ci_plain_prompt_silent", "additionalContext" not in result, result)
 
 
+def test_context_inject_agents_md():
+    """P3.1: AGENTS.md is the cross-cutting module contract, delivered FIRST at
+    SessionStart. It is deliberately absent from SubagentStart (the coder is
+    grounded via its role .md + RULE_FILES/CODER_RULE_FILES instead), and a
+    missing file must not break the injection (same convention as RULE_FILES)."""
+    gate = load_gate("gate_context_inject")
+    with fixture_root() as fix:
+        with open(os.path.join(fix, "AGENTS.md"), "w", encoding="utf-8") as handle:
+            handle.write("# GigaCode contract MARKER-77")
+        ctx = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
+        check("agents_md_in_session_ctx", "MARKER-77" in ctx, ctx[:200])
+        check("agents_md_first", ctx.startswith("# GigaCode contract MARKER-77"), ctx[:80])
+        # SubagentStart намеренно БЕЗ контракта (он для главной сессии)
+        ctx2 = gate.run({"hook_event_name": "SubagentStart",
+                         "agent_type": "coder"}).get("additionalContext", "")
+        check("agents_md_not_in_subagent", "MARKER-77" not in ctx2, ctx2[:200])
+        # отсутствие файла не ломает инъекцию
+        os.remove(os.path.join(fix, "AGENTS.md"))
+        result3 = gate.run({"hook_event_name": "SessionStart"})
+        check("agents_md_absent_ok", result3.get("decision") == "allow", result3)
+
+
 def test_verdict_empty_command():
     gate = load_gate("gate_verdict")
     with fixture_root() as fix:
@@ -732,6 +754,7 @@ def test_cyrillic():
 def main():
     test_lib()
     test_context_inject()
+    test_context_inject_agents_md()
     test_spec_structure()
     test_lint()
     test_build()

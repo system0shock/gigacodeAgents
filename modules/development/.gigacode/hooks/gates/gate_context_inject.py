@@ -48,6 +48,10 @@ RULE_FILES = ["development-flow.md", "code-style.md", "testing.md", "openspec.md
 # code/test conventions directly (the design's "inject rules" for SubagentStart).
 CODER_RULE_FILES = ["code-style.md", "testing.md"]
 MODULE_MAP = os.path.join(".gigacode", "context", "module-map.md")
+# P3.1: the cross-cutting module contract, injected FIRST at SessionStart so the
+# main session is oriented before the per-topic rules. Missing file reads as ""
+# and is dropped (same convention as RULE_FILES).
+AGENTS_FILE = "AGENTS.md"
 
 
 def read_text(path):
@@ -77,7 +81,9 @@ def changes_line():
 def run(event):
     name = str(event.get("hook_event_name", ""))
     if name == "SessionStart":
-        parts = [read_text(os.path.join(_lib.root(), "rules", rule)) for rule in RULE_FILES]
+        parts = [read_text(os.path.join(_lib.root(), AGENTS_FILE))]
+        parts.extend(read_text(os.path.join(_lib.root(), "rules", rule))
+                     for rule in RULE_FILES)
         parts.append(read_text(os.path.join(_lib.root(), MODULE_MAP)))
         parts.append(changes_line())
         # Warn the main session when Serena is down so it does not chase an
