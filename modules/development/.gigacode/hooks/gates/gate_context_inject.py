@@ -135,9 +135,16 @@ def stage_steer():
                  "openspec change с id = %s (/opsx:propose %s), доведи до "
                  "openspec validate %s --strict. ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
                  "production-код до следующей стадии." % (slug, slug, slug, slug)),
+        "implement": ("СТЕЕР: ты на стадии implement для '%s' (plan готов). Пиши "
+                      "production-код через субагента coder в рамках scope_globs из "
+                      "contract.json. ПОСЛЕ правок — ЗАВЕРШИ ХОД: Stop запустит "
+                      "gate_verdict (test.command), который запишет verdict.json. "
+                      "НЕ пиши pr-summary.md до result:pass." % slug),
         "delivery": ("СТЕЕР: ты на стадии delivery для '%s' (verdict:pass есть). "
-                     "Напиши docs/development/%s/pr-summary.md. Это финальный "
-                     "артефакт." % (slug, slug)),
+                     "ЗАПУСТИ субагента verifier — он пишет verification.md "
+                     "(command evidence: команда + exit-код из verdict.json) и "
+                     "pr-summary.md. НЕ пиши их сам в главной сессии. ПОСЛЕ — "
+                     "ЗАВЕРШИ ХОД: финальный Stop проверит полноту артефактов." % slug),
     }
     return steer.get(current, "")
 

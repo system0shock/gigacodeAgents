@@ -176,8 +176,12 @@ def predicate_holds(pred, slug, cfg):
         # that was not in the map is caught at the next Stop, when gate_verdict
         # re-produces the verdict from a real run.
         tree = data.get("tree")
-        if not isinstance(tree, dict):
-            return False, "verdict:stale"
+        if not isinstance(tree, dict) or not tree:
+            # An empty tree means no production code was tested — a verdict that
+            # binds nothing cannot open delivery (a plan-only Stop would otherwise
+            # self-grant pass by running tests against unchanged code). Treat it
+            # as invalid, same as a missing/legacy tree.
+            return False, "verdict:empty-tree"
         for rel, digest in tree.items():
             current = _lib.file_sha256(
                 os.path.join(_lib.root(), *str(rel).split("/"))) or "absent"

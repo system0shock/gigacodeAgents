@@ -39,6 +39,14 @@
       ]
     },
     {
+      "id": "implement",
+      "order": 3,
+      "writes": [],
+      "entry_requires": [
+        {"type": "file_exists", "artifact": "openspec/changes/<slug>/tasks.md"}
+      ]
+    },
+    {
       "id": "delivery",
       "order": 4,
       "writes": ["docs/development/*/pr-summary.md"],

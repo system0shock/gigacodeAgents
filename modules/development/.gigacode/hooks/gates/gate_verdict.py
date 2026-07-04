@@ -210,6 +210,14 @@ def run(event):
     timeout = test_cfg.get("timeout_seconds", 600)
     timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
     timeout = min(int(timeout), VERDICT_TIMEOUT_CEILING)
+    # A verdict binds the production-code state it tested. With no changed code,
+    # running tests against the unchanged tree and recording pass would self-grant
+    # delivery on a plan-only Stop (found live 2026-07-04: telegram-owner-field got
+    # result:pass with empty tree before any implement work). Skip production; a
+    # stale verdict from a prior run is left in place (the empty-tree predicate
+    # invalidates it), and a fail verdict for an unimplemented task is noise.
+    if not _lib.changed_code_files():
+        return {"decision": "allow"}
     for slug in _active_slugs():
         # produce a verdict only once an openspec change exists (at/after verify)
         tasks = os.path.join(_lib.root(), "openspec", "changes", slug, "tasks.md")
