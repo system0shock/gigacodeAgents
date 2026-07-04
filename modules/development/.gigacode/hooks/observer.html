@@ -222,6 +222,8 @@
     var byId2 = {}; ((snap.stage&&snap.stage.stages)||[]).forEach(function(s){ byId2[s.id]=s; });
     var current = snap.stage && snap.stage.current;
     var im = snap.implement;
+    var val = snap.validation || {};
+    var allDone = val.diff_in_scope===true && val.tests_pass===true && val.manifest_complete===true;
     return PHASE_ORDER.map(function(id){
       if(id==="implement"){
         var active = im && im.active;
@@ -230,6 +232,8 @@
       var st = byId2[id];
       if(!st) return {id:id, state:"locked"};
       var isCur = st.id===current && !(im&&im.active);
+      // delivery is "done" (green) when all validate conditions hold, not just enterable
+      if(id==="delivery" && allDone) return {id:id, state:"done"};
       var done = st.enterable && current && st.order < ((byId2[current]||{}).order||99);
       return {id:id, state: isCur?"current":(done?"done":(st.enterable?"ready":"locked"))};
     });
@@ -278,10 +282,21 @@
       }).join("")+'</div></div>';
     // delivery card
     var deliv = ofPhase("delivery");
+    var val = snap.validation || {};
+    var valParts = [
+      {label:"diff⊆scope", ok: val.diff_in_scope},
+      {label:"тесты", ok: val.tests_pass},
+      {label:"manifest", ok: val.manifest_complete}
+    ];
+    var valHtml = valParts.map(function(p){
+      var icon = p.ok === true ? "☑" : (p.ok === false ? "☒" : "☐");
+      var col = p.ok === true ? "var(--ok)" : (p.ok === false ? "var(--bad)" : "var(--t3)");
+      return '<span style="color:'+col+'">'+icon+' '+esc(p.label)+'</span>';
+    }).join(' · ');
     html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--t3);border-radius:7px;padding:9px 11px;background:#13161f;">'+
       '<div style="font-size:11px;color:var(--t2);margin-bottom:7px;"><b>delivery</b> · verify + validate + сдача</div>'+
       '<div class="row" style="gap:5px;">'+deliv.map(docChip).join("")+
-      '<span style="background:var(--lock);border:0.5px dashed var(--bd);border-radius:6px;padding:5px 8px;color:var(--t3)">☐ validate: diff⊆scope · тесты · manifest</span></div></div>';
+      '<span style="background:var(--lock);border:0.5px dashed var(--bd);border-radius:6px;padding:5px 8px;color:var(--t3);font-size:11px;">'+valHtml+'</span></div></div>';
     byId("cards").innerHTML = html;
   }
   function renderGates(snap){

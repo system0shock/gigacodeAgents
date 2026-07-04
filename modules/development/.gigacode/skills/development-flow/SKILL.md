@@ -121,8 +121,18 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
 5. Создай OpenSpec change **с id, равным slug** и доведи до
    `openspec validate <slug> --strict`.
 6. В `plan-only` — на этом остановись: артефакты плана готовы.
-7. В `implement`: git safety → `coder` делает scoped-правки строго в
-   `scope_globs` (запись вне scope даст ask — подтверждай расширение явно).
+7. В `implement`: git safety → **оркестратор-цикл по tasks.md:**
+   - Прочитай `openspec/changes/<slug>/tasks.md`, найди первый `[ ]`.
+   - Запусти субагента `coder` для этой **одной** задачи (передай описание +
+     `scope_globs` из `contract.json`).
+   - После coder: lightweight-проверка — `compile` (`mvnw compile -q` /
+     `gradlew compileJava`) для структурных задач, или targeted test
+     (`mvnw test -Dtest=<TestClass>`) для задач-тестов. **Полный test suite —
+     только на финальном Stop** (`gate_verdict`), не запускай его в цикле.
+   - Отметь `[x]` в `tasks.md` (checkbox-обновления разрешены — tasks.md не frozen).
+   - Повторяй, пока все `[x]`.
+   - После всех `[x]` → **ЗАВЕРШИ ХОД**: Stop запустит `gate_verdict`
+     (полный `test.command` → `verdict.json`).
 8. `verifier`: прогон настроенной `test.command`, evidence в `verification.md`.
 9. **СТОП (машина):** заверши ход — на Stop `gate_verdict` запустит
    `test.command` и запишет `verdict.json`. `pr-summary.md` пиши только

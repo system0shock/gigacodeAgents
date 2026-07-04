@@ -113,6 +113,38 @@ def read_scope(slug):
             "modules": data.get("modules", [])}
 
 
+def read_verdict(slug):
+    """Verdict snapshot for the dashboard validate checkbox."""
+    if not slug:
+        return None
+    data = _read_json(("docs", "development", slug, "verdict.json"))
+    if not isinstance(data, dict):
+        return None
+    return {"result": data.get("result"),
+            "tree_files": len(data.get("tree") or {}) if isinstance(data.get("tree"), dict) else 0}
+
+
+def read_validation(slug):
+    """Whether the three validate conditions hold: diff⊆scope, tests pass,
+    manifest complete (all required dev artifacts present)."""
+    if not slug:
+        return {"diff_in_scope": None, "tests_pass": None, "manifest_complete": None}
+    verdict = read_verdict(slug)
+    tests_pass = verdict is not None and verdict.get("result") == "pass" and verdict.get("tree_files", 0) > 0
+    required = ["intake.json", "contract.json", "journal.md", "verification.md", "pr-summary.md", "verdict.json"]
+    base = os.path.join(_lib.root(), "docs", "development", slug)
+    manifest_complete = all(os.path.isfile(os.path.join(base, f)) for f in required)
+    scope = read_scope(slug)
+    if scope and scope.get("scope_globs"):
+        globs = scope["scope_globs"]
+        changed = _lib.changed_code_files()
+        diff_in_scope = all(_lib.matches_globs(p, globs) for p in changed) if changed else True
+    else:
+        diff_in_scope = None
+    return {"diff_in_scope": diff_in_scope, "tests_pass": tests_pass,
+            "manifest_complete": manifest_complete}
+
+
 def read_stage(slug):
     empty = {"current": None, "stages": []}
     if not slug:
@@ -138,6 +170,8 @@ def collect(slug=None, tail_n=8):
         "budget": read_budget(session),
         "decisions": decisions,
         "scope": read_scope(resolved),
+        "verdict": read_verdict(resolved),
+        "validation": read_validation(resolved),
     }
 
 
