@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 
 def serena_available():
@@ -78,6 +79,69 @@ def changes_line():
     return "Active OpenSpec changes: " + (", ".join(changes) if changes else "none") + "."
 
 
+def stage_steer():
+    """Stage-aware steering: detect the active slug's current stage and inject a
+    short, directive prompt that names what to do NOW and what NOT to write next.
+    Returns "" when there is no active task or stages.json is unreadable. Uses
+    _stage.current_stage() (the projection's read-model) so the gate, projection
+    and injector share one definition of "current stage"."""
+    try:
+        slugs = _stage.active_slugs()
+    except Exception:
+        return ""
+    if not slugs:
+        return ""
+    slug = sorted(slugs)[0]
+    if len(slugs) > 1:
+        return ("ВНИМАНИЕ: в дереве несколько активных фич (%s). Один worktree = "
+                "одна фича. Не начинай новую работу — заверши или приостанови "
+                "текущую, либо попроси человека разделить их по git worktree."
+                % ", ".join(sorted(slugs)))
+    try:
+        doc = _stage.load_doc()
+    except Exception:
+        return ""
+    status = _stage.stage_status(slug, doc)
+    current = _stage.current_stage(status)
+    if current is None:
+        # No stage enterable — find the lowest-order locked stage and its unmet.
+        locked = [s for s in status if not s["enterable"]]
+        if not locked:
+            return ""
+        nxt = min(locked, key=lambda s: s["order"])
+        if nxt["id"] == "contract":
+            return ("СТЕЕР: ты на переходе intake → contract для '%s'. Сначала "
+                    "заполни intake.json (недостающие поля назовёт гейт), затем "
+                    "ЗАВЕРШИ ХОД — человек подтвердит: "
+                    "python .gigacode/hooks/confirm.py intake %s. НЕ пиши "
+                    "contract.json до подтверждения." % (slug, slug))
+        if nxt["id"] == "plan":
+            return ("СТЕЕР: ты на переходе contract → plan для '%s'. Сначала "
+                    "заморозь scope в contract.json, затем ЗАВЕРШИ ХОД — человек "
+                    "подтвердит: python .gigacode/hooks/confirm.py contract %s. "
+                    "НЕ пиши openspec proposal до подтверждения." % (slug, slug))
+        return ""
+    steer = {
+        "intake": ("СТЕЕР: ты на стадии intake для '%s'. Заполни "
+                   "docs/development/%s/intake.json (scope_intent, acceptance, "
+                   "understanding для feature; repro, expected, actual, severity, "
+                   "understanding для bug). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
+                   "contract.json." % (slug, slug)),
+        "contract": ("СТЕЕР: ты на стадии contract для '%s' (intake подтверждён). "
+                     "Заморозь scope в docs/development/%s/contract.json "
+                     "(scope_globs, modules). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
+                     "openspec/changes/%s/proposal.md." % (slug, slug, slug)),
+        "plan": ("СТЕЕР: ты на стадии plan для '%s' (contract подтверждён). Создай "
+                 "openspec change с id = %s (/opsx:propose %s), доведи до "
+                 "openspec validate %s --strict. ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
+                 "production-код до следующей стадии." % (slug, slug, slug, slug)),
+        "delivery": ("СТЕЕР: ты на стадии delivery для '%s' (verdict:pass есть). "
+                     "Напиши docs/development/%s/pr-summary.md. Это финальный "
+                     "артефакт." % (slug, slug)),
+    }
+    return steer.get(current, "")
+
+
 def run(event):
     name = str(event.get("hook_event_name", ""))
     if name == "SessionStart":
@@ -103,12 +167,19 @@ def run(event):
         return {"decision": "allow",
                 "additionalContext": "\n\n".join(part for part in parts if part)}
     if name == "UserPromptSubmit":
+        steer = stage_steer()
         # lstrip: a slash command preceded by accidental whitespace still counts
         prompt = str(event.get("prompt", "")).lstrip()
+        parts = []
         if prompt.startswith(("/develop-feature", "/fix-bug")):
-            return {"decision": "allow", "additionalContext": changes_line() + (
+            parts.append(changes_line() + (
                 " Каждая фича/багфикс проходит через OpenSpec change "
-                "(см. rules/openspec.md): propose -> apply -> archive.")}
+                "(см. rules/openspec.md): propose -> apply -> archive."))
+        if steer:
+            parts.append(steer)
+        if parts:
+            return {"decision": "allow",
+                    "additionalContext": "\n\n".join(parts)}
     return {"decision": "allow"}
 
 

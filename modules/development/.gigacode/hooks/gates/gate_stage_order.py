@@ -104,9 +104,15 @@ def _stop_invariant():
                 union.extend(sg)
                 approved = True
         if not approved:
-            bad.append("изменён код (%d файлов), но нет полного одобренного "
-                       "contract.json — заморозь scope и подтверди "
-                       "(python .gigacode/hooks/confirm.py contract <slug>)" % len(changed))
+            bad.append("СТРУКТУРНАЯ ОСТАНОВКА. Изменён код (%d файлов), но нет "
+                       "полного одобренного contract.json. У тебя ДВА пути: "
+                       "(1) если правки преждевременны — откатить их "
+                       "(git checkout -- <files>), тогда ход завершится в "
+                       "ожидании, и человек подтвердит контракт потом; "
+                       "(2) если контракта ещё нет — напиши contract.json и "
+                       "ЗАВЕРШИ ХОД (человек подтвердит: python "
+                       ".gigacode/hooks/confirm.py contract <slug>). НЕ пиши "
+                       "код до одобрения контракта." % len(changed))
         else:
             oos = [p for p in changed if not _lib.matches_globs(p, union)]
             if oos:
@@ -184,11 +190,15 @@ def run(event):
                 "reason": "stage predicate error: %s. %s" % (exc, ESCAPE)}
     if unmet:
         return {"decision": "block", "reason": (
-            "Стадия '%s' для '%s' ещё не разблокирована: не выполнено %s. "
-            "Это явная остановка — заверши/подтверди предыдущую стадию. "
-            "Подтверждение человеком (вне сессии агента): "
-            "python .gigacode/hooks/confirm.py <stage> %s"
-            % (st.get("id"), slug, ", ".join(unmet), slug))}
+            "СТРУКТУРНАЯ ОСТАНОВКА. ЗАВЕРШИ ХОД ПРЯМО СЕЙЧАС — не пробуй другой "
+            "путь, инструмент или shell. Это не ошибка, а checkpoint флоу: стадия "
+            "'%s' для '%s' ещё не разблокирована (не выполнено %s). Человек "
+            "подтвердит вне сессии агента: "
+            "python .gigacode/hooks/confirm.py <stage> %s, затем ты продолжишь "
+            "следующим ходом. ПРЯМО СЕЙЧАС: выдай человеку ОДНУ строку handoff "
+            "(что ждать и какую команду запустить) и ЗАВЕРШИ генерацию — не делай "
+            "больше ни одного tool call. %s"
+            % (st.get("id"), slug, ", ".join(unmet), slug, ESCAPE))}
     return {"decision": "allow"}
 
 
