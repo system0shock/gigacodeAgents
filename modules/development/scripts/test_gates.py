@@ -92,6 +92,29 @@ def test_lib():
             line = handle.read()
         check("lib_journal_skip", '"gate_test"' in line and '"skip"' in line, line)
 
+    # REGRESSION (live 2026-07-05): ambient GIT_DIR & co (e.g. from the qwen
+    # harness env — qwen strips them for its OWN git spawns, hooks inherited
+    # them raw) must not re-aim git_changed_paths at another repo. Every hook
+    # git call failed rc=128 for a whole stand session before the env strip.
+    with fixture_root() as fix:
+        with open(os.path.join(fix, "new.txt"), "w", encoding="utf-8") as h:
+            h.write("x\n")
+        init_git(fix)
+        poisoned = {"GIT_DIR": os.path.join(fix, "nonexistent", ".git"),
+                    "GIT_WORK_TREE": os.path.join(fix, "nonexistent"),
+                    "GIT_INDEX_FILE": os.path.join(fix, "nonexistent", "index")}
+        saved = {k: os.environ.get(k) for k in poisoned}
+        os.environ.update(poisoned)
+        try:
+            changed = lib.git_changed_paths()
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        check("lib_git_env_immune", "new.txt" in changed, changed)
+
     # Task 3: run_command exe-resolution hardening
     with fixture_root() as fix:
         # (a) planted repo-root script must NOT be auto-resolved as a bare command

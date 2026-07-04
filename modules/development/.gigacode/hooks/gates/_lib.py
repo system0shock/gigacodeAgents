@@ -207,6 +207,23 @@ def run_command(command, timeout, extra_args=None):
     return proc.returncode, tail
 
 
+# Ambient git-redirection vars must never re-aim the hook's git at another
+# repo: root() is the authoritative work tree. The qwen harness strips these
+# for its OWN git spawns but hook subprocesses inherit its raw process env —
+# found live 2026-07-05: every hook git call failed rc=128 for a whole stand
+# session ("no git repo?" skip spam), silently disarming scope_guard, the
+# stage_order Stop-invariant and verdict production.
+GIT_ENV_REDIRECTORS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                       "GIT_COMMON_DIR")
+
+
+def git_env():
+    env = dict(os.environ)
+    for key in GIT_ENV_REDIRECTORS:
+        env.pop(key, None)
+    return env
+
+
 def git_changed_paths():
     """Tracked+untracked changed paths (forward-slash, repo-relative), or [].
 
@@ -222,15 +239,20 @@ def git_changed_paths():
         proc = subprocess.run(
             ["git", "-c", "core.quotepath=false", "status", "--porcelain",
              "--untracked-files=all"],
-            cwd=root(), text=True, encoding="utf-8", errors="replace",
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+            cwd=root(), env=git_env(), text=True, encoding="utf-8",
+            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
         journal_skip("git_changed_paths", f"git status could not run: {exc}")
         return []
     if proc.returncode != 0:
         # not a git repository (or a git error): the working-tree Stop guarantees
-        # cannot fire — make "no repo => no enforcement" visible, not silent.
-        journal_skip("git_changed_paths", "git status returned non-zero (no git repo?)")
+        # cannot fire — make "no repo => no enforcement" visible, not silent,
+        # and carry git's own words so the journal names the real cause.
+        detail = " ".join(proc.stderr.split())[:200] if proc.stderr else ""
+        journal_skip("git_changed_paths",
+                     "git status rc=%d%s" % (proc.returncode,
+                                             (": " + detail) if detail else ""))
         return []
     paths = []
     for line in proc.stdout.splitlines():
