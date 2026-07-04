@@ -4,21 +4,25 @@ artifacts.
 
 Triggers from the working tree / disk, never from the agent's final message:
 the message is attacker-controlled and omitting `docs/development/` used to
-unlock the gate entirely (red-team "flow theater"). The gate fires when a
-development task dir exists on disk OR production code changed; it then requires
-each task dir to carry complete, placeholder-free, evidence-backed artifacts."""
+unlock the gate entirely (red-team "flow theater").
+
+Requirements are STAGE-PROGRESSIVE (revision 2026-07-05): a task dir owes only
+the artifacts its maturity implies — journal.md + evidenced verification.md
+once production code changed, pr-summary.md once a VALID pass-verdict exists.
+Demanding the full v1 set at every Stop deadlocked against gate_stage_order at
+intake (vdo demanded pr-summary.md while stage_order refused to admit it before
+verdict:pass; found live on the vets-by-specialty stand run, unmasked by the
+empty-tree verdict guard). Validity of the pass-verdict comes from THE shared
+predicate (_stage.predicate_holds) so an invalid/stale/empty-tree pass cannot
+recreate the deadlock from the other side. Placeholder discipline applies to
+the currently-required artifacts."""
 import os
 import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
-
-REQUIRED_FILES = [
-    "journal.md",
-    "verification.md",
-    "pr-summary.md",
-]
+import _stage
 
 PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME)\b", re.IGNORECASE)
 
@@ -60,6 +64,19 @@ def read_file(path):
         return handle.read()
 
 
+def _verdict_pass(slug):
+    """True when the slug's verdict.json is a VALID pass — the shared _stage
+    predicate (result:pass + non-empty, fresh tree). Fail-closed to False:
+    an unreadable/invalid verdict must not oblige pr-summary.md."""
+    try:
+        ok, _ = _stage.predicate_holds(
+            {"type": "verdict_pass",
+             "artifact": "docs/development/<slug>/verdict.json"}, slug, {})
+        return ok
+    except Exception:
+        return False
+
+
 def run(event):
     message = last_message(event)
     task_dirs = discovered_task_dirs()
@@ -74,33 +91,42 @@ def run(event):
             "docs/development/<slug>/. Пройди development-flow и зафиксируй "
             "journal.md / verification.md / pr-summary.md перед завершением.")}
 
-    # A dev task dir exists: each one must be complete, placeholder-free, evidenced.
+    claims_pass = "passed" in message.lower()
     for task_dir in task_dirs:
-        missing = [name for name in REQUIRED_FILES
+        slug = os.path.basename(task_dir)
+        # Stage-progressive requirement set (see module docstring).
+        required = []
+        if code_changed:
+            required += ["journal.md", "verification.md"]
+        elif claims_pass:
+            required.append("verification.md")  # a "passed" claim needs proof
+        if _verdict_pass(slug):
+            required.append("pr-summary.md")
+        missing = [name for name in required
                    if not os.path.exists(os.path.join(task_dir, name))]
         if missing:
             return {"decision": "block", "reason": (
                 f"Не хватает development artifact files в {_rel(task_dir)}: "
-                f"{', '.join(missing)}")}
-        for name in REQUIRED_FILES:
+                f"{', '.join(missing)} (обязательны на текущей стадии задачи)")}
+        for name in required:
             content = read_file(os.path.join(task_dir, name))
             if PLACEHOLDER_RE.search(content):
                 return {"decision": "block", "reason": (
                     f"Placeholder marker найден в {_rel(os.path.join(task_dir, name))}.")}
-        verification = read_file(os.path.join(task_dir, "verification.md")).lower()
         # Evidence is required whenever production code changed (an implement-mode
         # flow on disk), NOT only when the final message says "passed". Gating on
         # that word let an empty verification.md pass simply by avoiding it; the
         # disk trigger can't be talked around. A plan-only flow (no code change)
         # may legitimately state that verification was not executed.
-        needs_evidence = code_changed or "passed" in message.lower()
-        if needs_evidence and "command" not in verification and "exit" not in verification:
-            trigger = ("изменён production-код" if code_changed
-                       else "сообщение заявляет passing checks")
-            return {"decision": "block", "reason": (
-                f"{trigger.capitalize()}, но в "
-                f"{_rel(os.path.join(task_dir, 'verification.md'))} нет command "
-                "evidence (команда/exit-код). Зафиксируй доказательства проверки.")}
+        if "verification.md" in required:
+            verification = read_file(os.path.join(task_dir, "verification.md")).lower()
+            if "command" not in verification and "exit" not in verification:
+                trigger = ("изменён production-код" if code_changed
+                           else "сообщение заявляет passing checks")
+                return {"decision": "block", "reason": (
+                    f"{trigger.capitalize()}, но в "
+                    f"{_rel(os.path.join(task_dir, 'verification.md'))} нет command "
+                    "evidence (команда/exit-код). Зафиксируй доказательства проверки.")}
 
     return {"decision": "allow"}
 

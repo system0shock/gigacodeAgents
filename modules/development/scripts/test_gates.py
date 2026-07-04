@@ -3,6 +3,7 @@
     python scripts/test_gates.py
 Gates are loaded in-process; fixtures live in temp dirs pointed at via
 the GIGACODE_ROOT env override."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -628,18 +629,48 @@ def commit_all(root_dir):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def write_code_file(root_dir):
+    """Create src/Foo.kt (a production-code change once init_git runs).
+    Returns the file content for verdict-tree hashing."""
+    srcdir = os.path.join(root_dir, "src")
+    os.makedirs(srcdir, exist_ok=True)
+    content = "class Foo\n"
+    with open(os.path.join(srcdir, "Foo.kt"), "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return content
+
+
 def test_validate_output():
     """validate_development_output triggers from the working tree and validates
-    only docs/development/<slug>/ dirs that are part of the CURRENT change."""
+    only docs/development/<slug>/ dirs that are part of the CURRENT change.
+    Requirements are STAGE-PROGRESSIVE (2026-07-05): journal+verification once
+    production code changed, pr-summary once a VALID pass-verdict exists —
+    demanding the full set at every Stop deadlocked against gate_stage_order
+    at intake (found live on the vets-by-specialty stand run)."""
     gate = load_gate("validate_development_output")
     stop = {"hook_event_name": "Stop", "last_assistant_message": "done"}
 
-    # (a) a CHANGED dev dir missing required artifacts -> block
+    # (a0) REGRESSION (live 2026-07-05): intake-stage Stop — dev dir holds only
+    # intake.json, no code change -> must NOT demand delivery artifacts.
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {"intake.json": '{"task_type": "feature"}'})
+        init_git(fix)
+        result = gate.run(stop)
+        check("vdo_intake_only_allow", result["decision"] == "allow", result)
+    # (a) code changed + dev dir missing verification.md -> block
     with fixture_root() as fix:
         write_dev_dir(fix, "sample", {"journal.md": "did work\n"})  # partial
-        init_git(fix)  # the partial dir is a tracked change
+        write_code_file(fix)
+        init_git(fix)
         result = gate.run(stop)
         check("vdo_missing_artifacts_block", result["decision"] == "block", result)
+    # (a2) code changed + dev dir without journal.md -> block
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {"intake.json": "{}"})
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run(stop)
+        check("vdo_code_missing_journal_block", result["decision"] == "block", result)
     # (b) a CHANGED complete dev dir with evidence -> allow
     with fixture_root() as fix:
         write_dev_dir(fix, "sample", {
@@ -649,15 +680,34 @@ def test_validate_output():
         init_git(fix)
         result = gate.run(stop)
         check("vdo_complete_allow", result["decision"] == "allow", result)
-    # (c) a CHANGED dev dir with a placeholder marker -> block
+    # (b2) implement-stage Stop: code + journal + evidenced verification, NO
+    # pr-summary yet (verdict not produced) -> allow. The old full-set demand
+    # here was the other half of the intake/implement deadlock.
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {
+            "journal.md": "did work\n",
+            "verification.md": "ran command X\nexit 0\n"})
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run(stop)
+        check("vdo_implement_stop_allow", result["decision"] == "allow", result)
+    # (c) placeholder marker in a REQUIRED artifact -> block
     with fixture_root() as fix:
         write_dev_dir(fix, "sample", {
             "journal.md": "TODO finish\n",
             "verification.md": "ran command X\nexit 0\n",
             "pr-summary.md": "summary\n"})
+        write_code_file(fix)
         init_git(fix)
         result = gate.run(stop)
         check("vdo_placeholder_block", result["decision"] == "block", result)
+    # (c2) placeholder in a not-yet-required artifact (early journal notes,
+    # no code change) must not brick every intake/plan Stop.
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {"journal.md": "TODO ask the team\n"})
+        init_git(fix)
+        result = gate.run(stop)
+        check("vdo_early_todo_journal_allow", result["decision"] == "allow", result)
     # (d) nothing changed, no dev dir -> allow (no false block)
     with fixture_root() as fix:
         init_git(fix)
@@ -717,6 +767,62 @@ def test_validate_output():
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "planned"})
         check("vdo_planonly_no_overblock", result["decision"] == "allow", result)
+    # (j) message claims "passed" but verification.md does not exist -> block
+    # (a claim needs proof even before any code change is on disk)
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {"journal.md": "did work\n"})
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop",
+                           "last_assistant_message": "all tests passed"})
+        check("vdo_passed_missing_verification_block",
+              result["decision"] == "block", result)
+    # (k) VALID pass-verdict (tree binds the changed file) -> pr-summary.md
+    # becomes required: missing -> block, present -> allow.
+    def _pass_verdict_fixture(with_summary):
+        fixctx = fixture_root()
+        fix = fixctx.__enter__()
+        write_code_file(fix)
+        # hash the ON-DISK bytes (text-mode write may have produced \r\n)
+        with open(os.path.join(fix, "src", "Foo.kt"), "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+        files = {
+            "journal.md": "did work\n",
+            "verification.md": "ran command X\nexit 0\n",
+            "verdict.json": json.dumps(
+                {"result": "pass", "tree": {"src/Foo.kt": digest}})}
+        if with_summary:
+            files["pr-summary.md"] = "summary\n"
+        write_dev_dir(fix, "sample", files)
+        init_git(fix)
+        return fixctx
+    ctx = _pass_verdict_fixture(with_summary=False)
+    try:
+        result = gate.run(stop)
+        check("vdo_pass_verdict_requires_prsummary",
+              result["decision"] == "block" and "pr-summary" in result.get("reason", ""),
+              result)
+    finally:
+        ctx.__exit__(None, None, None)
+    ctx = _pass_verdict_fixture(with_summary=True)
+    try:
+        result = gate.run(stop)
+        check("vdo_pass_verdict_with_prsummary_allow",
+              result["decision"] == "allow", result)
+    finally:
+        ctx.__exit__(None, None, None)
+    # (l) an INVALID pass-verdict (empty tree — the legacy/self-grant shape) must
+    # NOT require pr-summary: gate_stage_order refuses to admit it, and requiring
+    # it here would recreate the deadlock from the other side.
+    with fixture_root() as fix:
+        write_dev_dir(fix, "sample", {
+            "journal.md": "did work\n",
+            "verification.md": "ran command X\nexit 0\n",
+            "verdict.json": '{"result": "pass", "tree": {}}'})
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run(stop)
+        check("vdo_invalid_pass_verdict_no_prsummary_required",
+              result["decision"] == "allow", result)
 
 
 def test_cyrillic():
@@ -736,7 +842,9 @@ def test_cyrillic():
     # a gate CLI must emit valid UTF-8 JSON for a Russian reason (defect 2)
     gate_path = os.path.join(GATES_DIR, "validate_development_output.py")
     with fixture_root() as fix:
-        write_dev_dir(fix, "sample", {"journal.md": "x\n"})  # partial -> Russian reason
+        # code change + partial dev dir -> stage-progressive block, Russian reason
+        write_dev_dir(fix, "sample", {"journal.md": "x\n"})
+        write_code_file(fix)
         init_git(fix)
         env = dict(os.environ)
         env["GIGACODE_ROOT"] = fix
