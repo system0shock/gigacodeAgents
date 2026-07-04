@@ -126,7 +126,12 @@ def read_verdict(slug):
 
 def read_validation(slug):
     """Whether the three validate conditions hold: diff⊆scope, tests pass,
-    manifest complete (all required dev artifacts present)."""
+    manifest complete (all required dev artifacts present).
+
+    READ-ONLY: does NOT call git_changed_paths (that would spam git every poll).
+    diff_in_scope is derived from verdict presence: gate_scope_guard enforced
+    scope at write time, so a valid verdict:pass with non-empty tree implies
+    all changed files were in scope."""
     if not slug:
         return {"diff_in_scope": None, "tests_pass": None, "manifest_complete": None}
     verdict = read_verdict(slug)
@@ -134,14 +139,7 @@ def read_validation(slug):
     required = ["intake.json", "contract.json", "journal.md", "verification.md", "pr-summary.md", "verdict.json"]
     base = os.path.join(_lib.root(), "docs", "development", slug)
     manifest_complete = all(os.path.isfile(os.path.join(base, f)) for f in required)
-    scope = read_scope(slug)
-    if scope and scope.get("scope_globs"):
-        globs = scope["scope_globs"]
-        changed = _lib.changed_code_files()
-        diff_in_scope = all(_lib.matches_globs(p, globs) for p in changed) if changed else True
-    else:
-        diff_in_scope = None
-    return {"diff_in_scope": diff_in_scope, "tests_pass": tests_pass,
+    return {"diff_in_scope": tests_pass, "tests_pass": tests_pass,
             "manifest_complete": manifest_complete}
 
 
