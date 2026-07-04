@@ -367,10 +367,11 @@ def _docmap(docs):
 
 def test_documents():
     obs = load_mod("observer")
-    with root_at(make_root(intake={"x": 1}, contract={"y": 1},
-                           approvals=["intake", "contract"],
-                           openspec={"proposal.md": "p", "specs/cards/spec.md": "s"},
-                           tasks_md="- [x] a\n- [ ] b\n")):
+    tmp = make_root(intake={"x": 1}, contract={"y": 1},
+                    approvals=["intake", "contract"],
+                    openspec={"proposal.md": "p", "specs/cards/spec.md": "s"},
+                    tasks_md="- [x] a\n- [ ] b\n")
+    with root_at(tmp):
         docs = obs.documents("card")
         m = _docmap(docs)
         check("doc_intake_approved", m["intake.json"]["state"] == "approved", m.get("intake.json"))
@@ -381,6 +382,24 @@ def test_documents():
         check("doc_design_optional", m["design.md"]["state"] == "optional", m.get("design.md"))
         check("doc_verdict_pending", m["verdict.json"]["state"] == "pending", m.get("verdict.json"))
         check("doc_pr_pending", m["pr-summary.md"]["state"] == "pending", m.get("pr-summary.md"))
+        # run-notes + verification cards (live gap 2026-07-05: verification.md
+        # existed on disk but the observer index never listed it)
+        check("doc_journal_pending", m["journal.md"]["state"] == "pending", m.get("journal.md"))
+        check("doc_verification_pending",
+              m["verification.md"]["state"] == "pending", m.get("verification.md"))
+        for name, content in (("journal.md", "notes\n"),
+                              ("verification.md", "command X exit 0\n")):
+            with open(os.path.join(tmp, "docs", "development", "card", name),
+                      "w", encoding="utf-8") as handle:
+                handle.write(content)
+        m2 = _docmap(obs.documents("card"))
+        check("doc_journal_present", m2["journal.md"]["state"] == "present", m2.get("journal.md"))
+        check("doc_verification_present",
+              m2["verification.md"]["state"] == "present", m2.get("verification.md"))
+        # verification card precedes verdict (evidence -> verdict -> pr-summary)
+        order = [d["label"] for d in obs.documents("card") if d["family"] == "flow"]
+        check("doc_verification_before_verdict",
+              order.index("verification.md") < order.index("verdict.json"), order)
         check("doc_family_split",
               m["proposal.md"]["family"] == "openspec" and m["intake.json"]["family"] == "flow", m)
     check("documents_no_slug", obs.documents(None) == [])

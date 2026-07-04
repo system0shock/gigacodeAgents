@@ -235,6 +235,9 @@ def documents(slug):
     contract_rel = "docs/development/%s/contract.json" % slug
     add("flow", "contract", contract_rel,
         "frozen" if _approved(slug, "contract") else ("present" if _isfile(contract_rel) else "pending"))
+    # run notes (start at intake, grow through the whole flow)
+    journal_rel = "docs/development/%s/journal.md" % slug
+    add("flow", "intake", journal_rel, "present" if _isfile(journal_rel) else "pending")
     # openspec
     base = "openspec/changes/%s" % slug
     add("openspec", "plan", base + "/proposal.md", "present" if _isfile(base + "/proposal.md") else "pending")
@@ -244,7 +247,11 @@ def documents(slug):
     add("openspec", "plan", base + "/tasks.md",
         "present" if _isfile(base + "/tasks.md") else "pending", tasks_progress(slug))
     add("openspec", "plan", base + "/design.md", "present" if _isfile(base + "/design.md") else "optional")
-    # delivery flow artifacts
+    # delivery flow artifacts (verification comes BEFORE the verdict in the
+    # choreography: evidence -> Stop produces verdict -> pr-summary)
+    verification_rel = "docs/development/%s/verification.md" % slug
+    add("flow", "delivery", verification_rel,
+        "present" if _isfile(verification_rel) else "pending")
     verdict_rel = "docs/development/%s/verdict.json" % slug
     add("flow", "delivery", verdict_rel, "present" if _isfile(verdict_rel) else "pending")
     pr_rel = "docs/development/%s/pr-summary.md" % slug
