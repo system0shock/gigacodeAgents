@@ -129,4 +129,26 @@ for cmd, skill_name in OPSX_SKILLS.items():
 lang = read(os.path.join("rules", "language-policy.md"))
 check("language_openspec_en", "OpenSpec" in lang and "по-английски" in lang, "language-policy must settle EN for openspec artifacts")
 
+# 16. Bug-tier flow: config <-> text sync (spec 2026-07-05)
+stages_doc = json.loads(read(os.path.join(".gigacode", "stages.json")))
+fix_bug = read(os.path.join(".gigacode", "commands", "fix-bug.md"))
+skill = read(os.path.join(".gigacode", "skills", "development-flow", "SKILL.md"))
+for field in stages_doc["intake_required"]["bug"]:
+    check("bug_field_in_fixbug:" + field, field in fix_bug, field)
+    check("bug_field_in_skill:" + field, field in skill, field)
+for artifact in ("repro-request.json", "repro.json", "diagnosis.md"):
+    check("bug_artifact_in_fixbug:" + artifact, artifact in fix_bug, artifact)
+    check("bug_artifact_in_skill:" + artifact, artifact in skill, artifact)
+for tier in ("Tier 0", "Tier 1", "Tier 2"):
+    check("tier_in_fixbug:" + tier, tier in fix_bug, tier)
+    check("tier_in_skill:" + tier, tier in skill, tier)
+qg = json.loads(read(os.path.join(".gigacode", "quality-gates.json")))
+check("qg_single_command", isinstance(qg.get("test", {}).get("single_command"), str)
+      and "{test_id}" in qg["test"]["single_command"])
+check("qg_test_globs", isinstance(qg.get("test_globs"), list) and qg["test_globs"])
+check("machine_owned_repro",
+      "docs/development/*/repro.json" in stages_doc.get("machine_owned", []))
+check("repro_stage_declared",
+      any(st.get("id") == "repro" for st in stages_doc["stages"]))
+
 print("PASSED %d consistency checks" % PASSED)

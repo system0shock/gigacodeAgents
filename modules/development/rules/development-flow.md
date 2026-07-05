@@ -43,9 +43,11 @@ Implementation invariants:
 2. `contract` — заморозка scope в `contract.json` → человек:
    `confirm.py contract <slug>`.
 3. `plan` — OpenSpec change `openspec/changes/<slug>/` (id change = slug задачи).
-4. implement + verify — код строго в рамках `scope_globs`; на Stop машина
+4. `repro` (только bug, Tier 0/1) — падающий регрессионный тест →
+   декларация в `repro-request.json`; машина пишет red-факт в `repro.json`.
+5. implement + verify — код строго в рамках `scope_globs`; на Stop машина
    пишет `verdict.json` из реального exit-кода `test.command`.
-5. `delivery` — `pr-summary.md` доступен только при `verdict: pass`.
+6. `delivery` — `pr-summary.md` доступен только при `verdict: pass`.
 
 На точке остановки — заверши ход и жди подтверждения; не обходи блок другим
 инструментом или путём. Детали — скилл `development-flow`.

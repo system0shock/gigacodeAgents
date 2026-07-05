@@ -41,7 +41,7 @@ required-поля (`intake_complete`); в блок-сообщении переч
 (см. `.gigacode/stages.json` → `intake_required`):
 
 - **feature:** `scope_intent`, `acceptance` (≥1), `understanding`.
-- **bug:** `repro`, `expected`, `actual`, `severity`, `understanding`.
+- **bug:** см. Bug Flow — симптомные + триаж-поля (набор в stages.json → intake_required.bug).
 
 Поле `understanding` — твой **рестейт задачи своими словами** (in/out scope,
 открытые вопросы): на нём стоит understanding-checkpoint. Человек читает
@@ -143,23 +143,38 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    следующим ходом и только при `result: "pass"`; при `fail` — чини причину
    из `findings` и снова завершай ход.
 
-## Bug Flow
+## Bug Flow (тиры)
 
-1. Интейк в главной сессии: определи slug, заполни `intake.json`
-   (`repro`, `expected`, `actual`, `severity`, `understanding`).
-2. **СТОП (человек):** `confirm.py intake <slug>`. Пока ждёшь — контекст,
-   план воспроизведения, гипотеза root cause (в `journal.md`).
-3. Заморозь scope в `contract.json` (`scope_globs`, `modules`).
-4. **СТОП (человек):** `confirm.py contract <slug>`.
-5. OpenSpec change с id == slug; regression-стратегия в спеке;
-   `openspec validate <slug> --strict` зелёный.
-6. В `plan-only` — остановись.
-7. В `implement`: git safety → сначала регрессионный тест, воспроизводящий
-   баг, затем фикс (`coder`, в рамках scope).
-8. `verifier`: сначала регрессионный тест, затем широкие проверки; evidence
-   в `verification.md`.
-9. **СТОП (машина):** заверши ход — `gate_verdict` запишет `verdict.json`;
-   `pr-summary.md` — следующим ходом при `pass`.
+1. Триаж в главной сессии: заполни `intake.json` — симптомные поля (`repro`,
+   `expected`, `actual`, `severity`, `understanding`) и триаж-поля:
+   `expected_basis` + `expected_ref` (`test`|`docs`|`obvious-defect`|`de-facto`),
+   `behavior_change`, `root_cause` + `root_cause_status`
+   (`identified`|`hypothesis`), `repro_status`
+   (`reproduced`|`needs-info`|`not-reproducible`), `scope_globs`, `modules`.
+2. Тир вычисляется правилом, а не выбирается: `behavior_change` или пустой
+   `expected_basis`/`expected_ref` → **Tier 2**; `root_cause_status:
+   hypothesis` → **Tier 1**; иначе **Tier 0**.
+3. **СТОП (человек):** `confirm.py intake <slug>` — один стоп подтверждает
+   тир + понимание + scope. Для Tier 0/1 scope замораживается сразу
+   (`contract.json` генерируется из intake; отдельного contract-стопа нет).
+4. **Tier 2:** дальше как фичевый флоу — contract → `confirm.py contract` →
+   OpenSpec change → plan → implement → delivery.
+5. **Tier 0/1, стадия repro:** напиши падающий регрессионный тест (только
+   тест-файлы — прод-код ещё заблокирован) и задекларируй его в
+   `repro-request.json` (`test_id`, `test_files`); Tier 1 — плюс
+   `diagnosis.md` (RCA: причинность, почему код неверен, что не должно
+   сломаться). Заверши ход — машина запустит тест и запишет red-факт в
+   `repro.json` (machine-owned). `not-red` = тест не кодирует баг, нужен
+   другой тест.
+6. Невоспроизводимый баг: `repro_status` + exception-код, подтверждаемый
+   человеком на intake-стопе (`no-runtime-surface`|`untestable-surface`|
+   `observability-first`) — заменяет red-факт.
+7. В `plan-only` — остановись после intake-стопа (Tier 0/1) или плана (Tier 2).
+8. В `implement`: git safety → фикс в рамках scope; заявленные тест-файлы
+   после red-факта не редактируй (red-факт станет невалиден).
+9. **СТОП (машина):** заверши ход — `gate_verdict` запишет `verdict.json`
+   (для бага: suite green И red-факт цел); `pr-summary.md` — следующим ходом
+   при `pass`.
 
 ## Specs and Output Files
 

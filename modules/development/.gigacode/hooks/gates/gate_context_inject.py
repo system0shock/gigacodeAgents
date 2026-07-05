@@ -125,7 +125,9 @@ def stage_steer():
         "intake": ("СТЕЕР: ты на стадии intake для '%s'. Заполни "
                    "docs/development/%s/intake.json (scope_intent, acceptance, "
                    "understanding для feature; repro, expected, actual, severity, "
-                   "understanding для bug). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
+                   "understanding + триаж-поля (expected_basis, expected_ref, "
+                   "behavior_change, root_cause_status, repro_status, "
+                   "scope_globs, modules) для bug). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
                    "contract.json." % (slug, slug)),
         "contract": ("СТЕЕР: ты на стадии contract для '%s' (intake подтверждён). "
                      "Заморозь scope в docs/development/%s/contract.json "
@@ -135,6 +137,12 @@ def stage_steer():
                  "openspec change с id = %s (/opsx:propose %s), доведи до "
                  "openspec validate %s --strict. ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
                  "production-код до следующей стадии." % (slug, slug, slug, slug)),
+        "repro": ("СТЕЕР: ты на стадии repro для '%s' (bug Tier 0/1). Напиши "
+                  "ПАДАЮЩИЙ регрессионный тест (только тест-файлы), задекларируй "
+                  "его в docs/development/%s/repro-request.json (test_id, "
+                  "test_files) и ЗАВЕРШИ ХОД — машина запишет red-факт в "
+                  "repro.json. Tier 1: плюс diagnosis.md. НЕ трогай прод-код."
+                  % (slug, slug)),
         "implement": ("СТЕЕР: ты на стадии implement для '%s' (plan готов). "
                       "Оркестратор-цикл по tasks.md:\n"
                       "1. Прочитай openspec/changes/%s/tasks.md, возьми первую "

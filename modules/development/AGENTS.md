@@ -30,11 +30,22 @@
    **СТОП:** `confirm.py contract <slug>`.
 3. **plan** — OpenSpec change с id = slug (`/opsx:propose <slug>`), доведи до
    `openspec validate <slug> --strict`.
-4. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
+4. **repro** (только bug, Tier 0/1) — падающий регрессионный тест
+   (тест-файлы, прод-код заблокирован), декларация в `repro-request.json`;
+   машина запускает тест и пишет red-факт в `repro.json`.
+5. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
    человека — не планируй overshoot молча).
-5. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
+6. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
    из реального exit-кода `test.command`; `pr-summary.md` пиши только при
    `result: "pass"`.
+
+Для багов тир вычисляется из полей intake, а не выбирается: изменение
+поведения или пустой `expected_basis`/`expected_ref` → **Tier 2** (полный
+фичевый флоу от contract); `root_cause_status: hypothesis` → **Tier 1**
+(repro + `diagnosis.md`); иначе **Tier 0** (repro без диагноза). Для Tier 0/1
+один intake-стоп подтверждает и тир, и scope — `contract.json` генерируется
+из intake, отдельного contract-стопа нет. Подробности — скилл
+`development-flow`, «Bug Flow».
 
 Переходы энфорсятся fail-closed (`gate_stage_order`) — на точке стопа заверши
 ход и жди подтверждения; не обходи блок другим инструментом или путём.
