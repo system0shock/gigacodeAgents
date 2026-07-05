@@ -9,8 +9,12 @@
     "timeout_seconds": 600
   },
   "test": {
-    "command": "./gradlew test"
+    "command": "./gradlew test",
+    "single_command": "./gradlew test --tests {test_id}"
   },
+  "test_globs": ["**/src/test/**", "**/src/androidTest/**",
+                 "**/*Test.kt", "**/*Test.java", "**/*Spec.kt",
+                 "**/test_*.py", "**/*_test.py", "**/tests/**"],
   "clean_code": {
     "max_file_lines": 400,
     "max_function_lines": 60,

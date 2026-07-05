@@ -331,6 +331,85 @@ def main():
         out = gate.run(write_event("docs/development/b0/repro.json"))
         check("repro_json_machine_owned", out["decision"] == "block", out.get("reason", ""))
 
+    # T3 gate_repro tests
+    QG_RED = json.dumps({"test": {"command": "python -c \"raise SystemExit(1)\"",
+                                  "single_command": "python -c \"raise SystemExit(1)\" {test_id}"},
+                         "test_globs": ["**/src/test/**", "**/test_*.py"]})
+    QG_GREEN = QG_RED.replace("SystemExit(1)", "SystemExit(0)")
+    REQ = json.dumps({"test_id": "CartRegressionTest",
+                      "test_files": ["src/test/java/CartRegressionTest.java"]})
+
+    def stop_event():
+        return {"hook_event_name": "Stop", "session_id": "t"}
+
+    grepro = load_gate("gate_repro")
+
+    # T3a red: declared test fails -> repro.json result red, sha bound
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        # active_slugs needs git; monkeypatch the module's _stage.active_slugs
+        grepro._active_bug_slugs = lambda: ["b0"]  # see Step 3: seam for tests
+        out = grepro.run(stop_event())
+        check("grepro_allow", out["decision"] == "allow")
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_red", fact["result"] == "red", fact)
+        check("grepro_sha", fact["tree"]["src/test/java/CartRegressionTest.java"] == sha)
+
+    # T3b not-red: declared test passes -> result not-red (no red-fact)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_GREEN,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_notred", fact["result"] == "not-red", fact)
+
+    # T3c no single_command configured -> explicit error fact naming the key
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps({"test": {"command": "x"}}),
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_nocmd", fact["result"] == "error"
+              and "single_command" in fact["note"], fact)
+
+    # T3d idempotence: valid red-fact for the same declaration -> no re-run.
+    #     Seed a red fact with exit_code 7; the configured command would exit 1,
+    #     so an (incorrect) re-run would overwrite exit_code -> assert it stays 7.
+    RED7 = json.loads(RED); RED7["exit_code"] = 7
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "docs/development/b0/repro.json": json.dumps(RED7),
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_idempotent", fact["exit_code"] == 7, fact)
+
+    # T3e feature slug / tier2 slug / no request -> no repro.json written
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["f0"]
+        grepro.run(stop_event())
+        check("grepro_feature_noop",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "repro.json")))
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 
