@@ -92,11 +92,19 @@ for stage in stages["stages"]:
 check("coder_scope_globs_rule", "scope_globs" in coder,
       "coder.md must warn about the frozen contract scope (P2.6)")
 
-# 11. AGENTS.md: cross-cutting контракт существует и несёт обязательные секции (P3.1)
+# 11. AGENTS.md: самодостаточная точка входа + cross-cutting контракт (P3.1,
+# ревизия 2026-07-03: харнесы тянут файл сами, без инъекции rules — поэтому он
+# обязан сам ориентировать: что за модуль, карта, флоу со стопами)
 agents_md = read("AGENTS.md")
-for section in ("Сквозные инварианты", "Матрица опциональных инструментов",
+for section in ("Как устроен модуль", "Флоу в двух словах",
+                "Сквозные инварианты", "Матрица опциональных инструментов",
                 "Модели по ролям", "Триггеры делегирования", "Экономия контекста"):
     check("agents_md_section:" + section, section in agents_md, section)
+# флоу-пересказ не должен дрейфовать от stages.json
+for stage in stages["stages"]:
+    check("stage_in_agents_md:" + stage["id"], stage["id"] in agents_md, stage["id"])
+check("agents_md_confirm_cmd", "confirm.py intake" in agents_md and
+      "confirm.py contract" in agents_md, "AGENTS.md must carry both human checkpoints")
 # и инжектится гейтом
 check("agents_md_injected", "AGENTS_FILE" in inject,
       "gate_context_inject must deliver AGENTS.md at SessionStart")

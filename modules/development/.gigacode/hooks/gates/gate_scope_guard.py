@@ -83,9 +83,13 @@ def run(event):
     if _lib.matches_globs(path, globs):
         return {"decision": "allow"}
     return {"decision": "ask", "reason": (
-        "overshoot: '%s' вне замороженного scope контракта (%s). Подтверди "
-        "расширение явно или внеси путь в scope через re-approval контракта."
-        % (path, ", ".join(globs) or "(scope пуст)"))}
+        "СТРУКТУРНАЯ ОСТАНОВКА (scope overshoot): '%s' вне замороженного "
+        "scope контракта. ЗАВЕРШИ ХОД и спроси человека явно: «правка %s "
+        "вне scope — расширить контракт?» Если человек согласен — он снимет "
+        "заморозку (удалит .gigacode/approvals/<slug>/contract.ok), добавит "
+        "путь в scope_globs и пере-подтвердит (python .gigacode/hooks/confirm.py "
+        "contract <slug>). НЕ пиши файл другим путём или инструментом. "
+        "Scope: %s" % (path, path, ", ".join(globs) or "(scope пуст)"))}
 
 
 def main():

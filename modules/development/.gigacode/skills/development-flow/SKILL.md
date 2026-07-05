@@ -121,8 +121,22 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
 5. Создай OpenSpec change **с id, равным slug** и доведи до
    `openspec validate <slug> --strict`.
 6. В `plan-only` — на этом остановись: артефакты плана готовы.
-7. В `implement`: git safety → `coder` делает scoped-правки строго в
-   `scope_globs` (запись вне scope даст ask — подтверждай расширение явно).
+7. В `implement`: git safety → **оркестратор-цикл по tasks.md:**
+   - Прочитай `openspec/changes/<slug>/tasks.md`, возьми первую **группу**
+     (секция `## N.`) с незакрытыми `[ ]`.
+   - Запусти **одного** субагента `coder` на всю группу (передай пункты
+     группы + `scope_globs` из `contract.json`). Не дроби диспатч на
+     отдельные чекбоксы — группа задумана как связный срез работы; только
+     огромную группу (>5 пунктов по разным файлам) разбей по смыслу.
+   - После coder: lightweight-проверка — `compile` (`mvnw compile -q` /
+     `gradlew compileJava`) для структурных групп, или targeted test
+     (`mvnw test -Dtest=<TestClass>`) для групп-тестов. **Полный test suite —
+     только на финальном Stop** (`gate_verdict`), не запускай его в цикле.
+   - Отметь `[x]` выполненные пункты группы (checkbox-обновления разрешены —
+     tasks.md не frozen).
+   - Повторяй, пока все группы не закрыты.
+   - После всех `[x]` → **ЗАВЕРШИ ХОД**: Stop запустит `gate_verdict`
+     (полный `test.command` → `verdict.json`).
 8. `verifier`: прогон настроенной `test.command`, evidence в `verification.md`.
 9. **СТОП (машина):** заверши ход — на Stop `gate_verdict` запустит
    `test.command` и запишет `verdict.json`. `pr-summary.md` пиши только
@@ -203,6 +217,28 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
 том же ответе. Запрос валидации не блокируется; блокируется только *продолжение*:
 запись артефакта следующей стадии отклоняется, пока не выполнено условие входа.
 Поэтому «попросил проверить и побежал дальше» структурно невозможно.
+
+### Checkpoint-дисциплина (критично для чистого прогона)
+
+Каждый checkpoint — это **завершение хода**, а не пауза в генерации. Правила:
+
+- **После `intake.json`** → ЗАВЕРШИ ХОД: одно handoff-сообщение человеку
+  («заполнил intake.json, жду `python .gigacode/hooks/confirm.py intake <slug>`»)
+  и **ноль tool-call после**. Не пиши `contract.json` в том же ответе.
+- **После `contract.json`** → ЗАВЕРШИ ХОД: handoff про `confirm.py contract <slug>`.
+  Не пиши `openspec/changes/<slug>/proposal.md` в том же ответе.
+- **После OpenSpec change + `openspec validate --strict`** → ЗАВЕРШИ ХОД. Не пиши
+  production-код до следующего хода.
+- **После правок кода (coder)** → ЗАВЕРШИ ХОД: Stop запустит `gate_verdict`
+  (реальный `test.command`), который запишет `verdict.json`. Не пиши
+  `pr-summary.md` до `result: "pass"`.
+- **На PreToolUse-deny со словом «СТРУКТУРНАЯ ОСТАНОВКА»** → НЕМЕДЛЕННО ЗАВЕРШИ
+  ход. Не ищи обход: другой путь, инструмент или shell. Выдай одну строку handoff
+  человеку и заверши генерацию. Следующий ход продолжится после подтверждения.
+
+«Заверши ход» = прекрати генерацию после текущего сообщения. Не «доделай позже в
+этом же ответе», а именно уступи управление человеку. Хук `UserPromptSubmit`
+инжектит СТЕЕР-подсказку с текущей стадией — следуй ей.
 
 Активные остановки v1:
 
