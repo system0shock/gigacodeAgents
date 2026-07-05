@@ -535,6 +535,63 @@ def main():
         check("vdo_prod_still_blocks", out["decision"] == "block"
               and "journal.md" in out["reason"], out.get("reason", ""))
 
+    # T5: confirm.py -- intake stop collapses the scope freeze (Tier 0/1).
+    # NOTE: root_at() already sets/restores GIGACODE_ROOT (see its __enter__/
+    # __exit__ above), and confirm._root() reads that env var -- so the extra
+    # `os.environ["GIGACODE_ROOT"] = tmp` line from the brief sketch is
+    # redundant here and is dropped (root_at is the single source of truth).
+    confirm = load_hook("confirm")
+
+    # T5a bug tier0 intake confirm -> contract.json generated + both markers,
+    # both hash-bound
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+    with root_at(tmp):
+        made = confirm.write_approval("intake", "b0", via="test")
+        check("collapse_two_markers", len(made) == 2, made)
+        contract = json.load(open(os.path.join(tmp, "docs", "development", "b0", "contract.json")))
+        check("collapse_contract", contract["scope_globs"] == BUG_INTAKE_OK["scope_globs"]
+              and contract["generated_from"] == "intake" and contract["tier"] == 0, contract)
+        check("collapse_intake_marker", stage_mod.marker_valid("b0", "intake"))
+        check("collapse_contract_marker", stage_mod.marker_valid("b0", "contract"))
+
+    # T5b existing contract.json is NOT overwritten (approval binds to it as-is)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/contract.json": json.dumps(
+            {"scope_globs": ["src/other/**"], "modules": ["other"]})})
+    with root_at(tmp):
+        confirm.write_approval("intake", "b0", via="test")
+        contract = json.load(open(os.path.join(tmp, "docs", "development", "b0", "contract.json")))
+        check("collapse_no_overwrite", contract["scope_globs"] == ["src/other/**"], contract)
+
+    # T5c feature intake confirm -> single marker, no contract generated
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        made = confirm.write_approval("intake", "f0", via="test")
+        check("feature_one_marker", len(made) == 1, made)
+        check("feature_no_contract",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "contract.json")))
+
+    # T5d tier2 bug intake confirm -> single marker (two stops preserved)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b2/intake.json": json.dumps(dict(BUG_INTAKE_OK, behavior_change=True))})
+    with root_at(tmp):
+        made = confirm.write_approval("intake", "b2", via="test")
+        check("tier2_one_marker", len(made) == 1, made)
+
+    # T5e empty scope in intake -> ValueError (no half-collapsed state)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(dict(BUG_INTAKE_OK, scope_globs=[]))})
+    with root_at(tmp):
+        try:
+            confirm.write_approval("intake", "b0", via="test")
+            check("empty_scope_raises", False, "no ValueError")
+        except ValueError:
+            check("empty_scope_raises", True)
+        check("empty_scope_no_marker", not stage_mod.marker_valid("b0", "intake"))
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 

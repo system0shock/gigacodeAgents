@@ -470,7 +470,7 @@ def _make_handler(observer):
                     return
                 observer.pin_failures = 0
             try:
-                marker = write_approval(stage, slug, via="observer")
+                markers = write_approval(stage, slug, via="observer")
             except ValueError as exc:
                 # exc text is Russian; send_error() would put it into the HTTP
                 # status line (latin-1 only) -> UnicodeEncodeError -> the
@@ -478,7 +478,9 @@ def _make_handler(observer):
                 self._send_json({"ok": False, "error": str(exc)}, status=400)
                 return
             _journal_confirm("approved", stage, slug)
-            self._send_json({"ok": True, "marker": marker})
+            # write_approval may return more than one marker (bug Tier 0/1
+            # intake collapses the scope freeze -> intake + contract markers).
+            self._send_json({"ok": True, "marker": ", ".join(markers)})
 
         def _serve_stream(self, slug):
             self.send_response(200)

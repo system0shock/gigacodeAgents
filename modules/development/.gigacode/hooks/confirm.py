@@ -29,16 +29,44 @@ def _root():
     return os.environ.get("GIGACODE_ROOT") or ROOT
 
 
+def _bug_scope(slug):
+    """Spec §3.5: for a bug Tier 0/1 slug the intake stop also freezes scope.
+    Returns (tier, scope_globs, modules) or None when no collapse applies.
+    Raises ValueError when the collapse applies but scope fields are empty —
+    the confirm must not leave a half-collapsed state."""
+    ttype, tier = _stage.flow_profile(slug)
+    if ttype != "bug" or tier is None or tier > 1:
+        return None
+    with open(_stage.artifact_path("docs/development/<slug>/intake.json", slug),
+              "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    globs = [g for g in data.get("scope_globs") or [] if isinstance(g, str) and g.strip()]
+    mods = [m for m in data.get("modules") or [] if isinstance(m, str) and m.strip()]
+    if not globs or not mods:
+        raise ValueError("bug Tier %d: заполни scope_globs и modules в intake.json "
+                         "— intake-стоп замораживает scope (contract.json "
+                         "генерируется из них)" % tier)
+    return tier, globs, mods
+
+
 def write_approval(stage, slug, via="cli"):
     """Validate stage/slug and write approvals/<slug>/<stage>.ok.
 
-    Returns the marker path relative to the root. Raises ValueError on
+    Returns a LIST of marker paths relative to the root. Raises ValueError on
     invalid input. The single write point for approvals: the CLI below and
-    the observer confirm endpoint both call it."""
+    the observer confirm endpoint both call it.
+
+    Confirming intake for a bug Tier 0/1 slug also generates contract.json
+    from the intake scope and stamps approval:contract — the two stops
+    collapse into one human action (spec §3.5). The collapse VALIDATION
+    (_bug_scope, may raise ValueError on empty scope_globs/modules) runs
+    BEFORE the intake marker is written, so a failed collapse leaves no
+    half-approved state (no intake marker either)."""
     if not stage.isidentifier() and not stage.replace("-", "").isalnum():
         raise ValueError("invalid stage name")
     if not slug.replace("-", "").replace("_", "").isalnum():
         raise ValueError("invalid slug")
+    collapse = _bug_scope(slug) if stage == "intake" else None  # may raise
     target = _stage.approval_artifact(stage, slug)
     sha = None
     if target is not None:
@@ -62,7 +90,19 @@ def write_approval(stage, slug, via="cli"):
         payload["sha256"] = sha
     with open(marker, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
-    return os.path.relpath(marker, root)
+    made = [os.path.relpath(marker, root)]
+    if collapse:
+        tier, globs, mods = collapse
+        contract_path = _stage.artifact_path(
+            "docs/development/<slug>/contract.json", slug)
+        if not os.path.isfile(contract_path):
+            with open(contract_path, "w", encoding="utf-8") as handle:
+                json.dump({"scope_globs": globs, "modules": mods,
+                           "task_type": "bug", "tier": tier,
+                           "generated_from": "intake"},
+                          handle, ensure_ascii=False, indent=2)
+        made.extend(write_approval("contract", slug, via=via))
+    return made
 
 
 def main(argv):
@@ -71,11 +111,13 @@ def main(argv):
         return 2
     stage, slug = argv
     try:
-        rel = write_approval(stage, slug, via="cli")
+        made = write_approval(stage, slug, via="cli")
     except ValueError as exc:
         sys.stderr.write(str(exc) + "\n")
         return 2
-    sys.stdout.write("approved: %s / %s -> %s\n" % (stage, slug, rel))
+    for rel in made:
+        sys.stdout.write("approved: %s\n" % rel)
+    sys.stdout.write("approved: %s / %s -> %s\n" % (stage, slug, ", ".join(made)))
     return 0
 
 

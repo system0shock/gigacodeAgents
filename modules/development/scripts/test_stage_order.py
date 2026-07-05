@@ -568,7 +568,12 @@ def test_write_approval_api():
     try:
         with root_at(tmp):
             # test: marker written with correct fields
-            rel = confirm.write_approval("intake", "demo", via="observer")
+            # write_approval() now returns a LIST of marker paths (bug Tier
+            # 0/1 intake collapses the scope freeze -> 2 markers); a feature
+            # slug always yields exactly one.
+            made = confirm.write_approval("intake", "demo", via="observer")
+            check("wa_single_marker", len(made) == 1, made)
+            rel = made[0]
             marker = os.path.join(tmp, rel)
             check("wa_marker_written", os.path.isfile(marker), rel)
             with open(marker, encoding="utf-8") as h:
@@ -719,7 +724,7 @@ def test_marker_hash_binding():
     try:
         with root_at(tmp):
             # write_approval добавляет sha256 текущего файла
-            rel = confirm.write_approval("intake", "card")
+            rel = confirm.write_approval("intake", "card")[0]
             with open(os.path.join(tmp, rel), encoding="utf-8") as h:
                 data = json.load(h)
             expect = hashlib.sha256(intake.encode("utf-8")).hexdigest()
@@ -801,7 +806,7 @@ def test_marker_legacy_and_missing_artifact():
             check("wa_missing_artifact_no_marker",
                   not os.path.isfile(os.path.join(adir, "contract.ok")))
             # непривязанная стадия (нет в APPROVAL_ARTIFACTS): маркер без sha256 валиден
-            rel = confirm.write_approval("plan", "card")
+            rel = confirm.write_approval("plan", "card")[0]
             check("wa_unbound_ok", os.path.isfile(os.path.join(tmp, rel)))
             check("mv_unbound_valid", st.marker_valid("card", "plan") is True)
             # валидный JSON, но не объект -> невалиден (не AttributeError)
