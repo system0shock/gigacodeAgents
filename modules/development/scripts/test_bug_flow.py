@@ -640,6 +640,30 @@ def main():
         check("verdict_feature_needs_openspec",
               not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "verdict.json")))
 
+    # T6e broken stages.json: bug tier0 suite green, but stages.json is garbage
+    # -> verdict still written with fail result and config-error finding
+    tmp = make_root(STAGES_FULL_BUG, files=dict(files_red, **{
+        ".gigacode/quality-gates.json": QG_GREEN}))
+    # Overwrite stages.json with broken JSON after make_root
+    with open(os.path.join(tmp, ".gigacode", "stages.json"), "w", encoding="utf-8") as h:
+        h.write("{broken")
+    with root_at(tmp):
+        # Save original load_doc so we can restore it
+        orig_load_doc = gverdict._stage.load_doc
+        try:
+            # This should not raise; verdict.json should be written with fail result
+            run_verdict(tmp, ["b0"], ["src/main/java/cart/CartService.java"])
+            v_path = os.path.join(tmp, "docs", "development", "b0", "verdict.json")
+            check("verdict_config_error_failclosed_written",
+                  os.path.exists(v_path), "verdict.json not written")
+            v = json.load(open(v_path))
+            check("verdict_config_error_failclosed_fail",
+                  v["result"] == "fail", v)
+            check("verdict_config_error_failclosed_finding",
+                  any("red_fact:config-error" in f for f in v["findings"]), v)
+        finally:
+            gverdict._stage.load_doc = orig_load_doc
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 

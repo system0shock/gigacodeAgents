@@ -205,10 +205,19 @@ def produce_for(slug, test_cmd, timeout, event):
     if (result == "pass" and flow["task_type"] == "bug"
             and flow["tier"] is not None and flow["tier"] <= 1
             and not flow["exception"]):
-        doc = _stage.load_doc()
-        ok, label = _stage.predicate_holds(
-            {"type": "red_fact", "artifact": "docs/development/<slug>/repro.json"},
-            slug, _stage.cfg_from_doc(doc))
+        # A broken stages.json must not escape produce_for: the Stop route is
+        # not safety_critical, so an exception here would fail OPEN (allow)
+        # and silently skip verdict production for every remaining slug. Fail
+        # closed per slug instead: an unresolvable red-fact check is a fail
+        # verdict naming the config problem (same pattern as no-test-command).
+        try:
+            doc = _stage.load_doc()
+            ok, label = _stage.predicate_holds(
+                {"type": "red_fact",
+                 "artifact": "docs/development/<slug>/repro.json"},
+                slug, _stage.cfg_from_doc(doc))
+        except (OSError, ValueError) as exc:  # JSONDecodeError is a ValueError
+            ok, label = False, "red_fact:config-error (%s)" % exc
         if not ok:
             result = "fail"
             findings = findings + [
