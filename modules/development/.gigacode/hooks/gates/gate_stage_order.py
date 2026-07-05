@@ -119,11 +119,73 @@ def _stop_invariant():
             oos = [p for p in changed if not _lib.matches_globs(p, union)]
             if oos:
                 bad.append("код вне scope контракта: " + ", ".join(oos[:4]))
+        # Spec 2026-07-05 §3.3/§3.7: bug Tier 0/1 red-evidence + Tier 0 cap.
+        # Demanded only once production code HAS changed (the fix started) —
+        # a clean repro-stage turn ends without it (P-A: never demand a
+        # stage-locked artifact early). Test-only diffs ARE the repro work.
+        test_globs = _lib.load_quality_gates().get("test_globs") or []
+        prod = [p for p in changed if not _lib.matches_globs(p, test_globs)]
+        for slug in sorted(active):
+            ttype, tier = _stage.flow_profile(slug)
+            if ttype != "bug" or tier is None or tier > 1:
+                continue
+            if prod:
+                ok, label = _stage.predicate_holds(
+                    {"type": "red_fact",
+                     "artifact": "docs/development/<slug>/repro.json"},
+                    slug, cfg)
+                if not ok:
+                    bad.append(
+                        "RED-ЭВИДЕНС: изменён прод-код (%d файлов) для bug-задачи "
+                        "'%s' без валидного red-факта (%s). Сначала падающий "
+                        "регрессионный тест: напиши тест, задекларируй его в "
+                        "docs/development/%s/repro-request.json и ЗАВЕРШИ ХОД — "
+                        "машина запишет repro.json; либо человек подтверждает "
+                        "exception-код в intake. Преждевременный фикс откати "
+                        "(git checkout -- <files>)"
+                        % (len(prod), slug, label, slug))
+            cap = doc.get("bug_tier0_max_files", 5)
+            if tier == 0 and isinstance(cap, int) and cap > 0 and len(prod) > cap:
+                bad.append(
+                    "ЛИМИТ TIER 0: %d изменённых прод-файлов > %d. Фикс больше "
+                    "заявленного тира — подними тир правкой intake.json "
+                    "(root_cause_status: hypothesis + diagnosis.md для Tier 1, "
+                    "или behavior_change: true для Tier 2); правка intake "
+                    "перевзведёт intake-чекпоинт (подтвердит человек)"
+                    % (len(prod), cap))
     if bad:
         return {"decision": "block", "reason": (
             "Stop: порядок флоу нарушен (возможна запись мимо стопов, напр. через "
             "shell): " + " | ".join(bad[:4]) + ". Приведи стадии/одобрения в "
             "порядок или удали преждевременные артефакты. " + ESCAPE)}
+    return {"decision": "allow"}
+
+
+def _red_guard(path, doc, cfg):
+    """Early feedback twin of the Stop-invariant red-evidence rule: a
+    PRODUCTION-code write while an active bug Tier 0/1 slug has no red-fact is
+    blocked with the repro steer. Channel-independent truth stays in
+    _stop_invariant; this is the fast-feedback layer."""
+    if not path.endswith(_lib.CODE_SUFFIXES):
+        return {"decision": "allow"}
+    if path.startswith(("openspec/", "docs/", ".gigacode/")):
+        return {"decision": "allow"}
+    if _lib.matches_globs(path, _lib.load_quality_gates().get("test_globs") or []):
+        return {"decision": "allow"}  # test writes are the repro stage's work
+    for slug in sorted(_stage.active_slugs()):
+        ttype, tier = _stage.flow_profile(slug)
+        if ttype != "bug" or tier is None or tier > 1:
+            continue
+        ok, label = _stage.predicate_holds(
+            {"type": "red_fact", "artifact": "docs/development/<slug>/repro.json"},
+            slug, cfg)
+        if not ok:
+            return {"decision": "block", "reason": (
+                "СТРУКТУРНАЯ ОСТАНОВКА (bug-флоу). Прод-код заблокирован до "
+                "red-факта (%s): сначала ПАДАЮЩИЙ регрессионный тест. Напиши "
+                "тест (тест-файлы разрешены), задекларируй его в "
+                "docs/development/%s/repro-request.json и ЗАВЕРШИ ХОД — машина "
+                "запустит его и запишет repro.json. %s" % (label, slug, ESCAPE))}
     return {"decision": "allow"}
 
 
@@ -177,7 +239,7 @@ def run(event):
     slug = _stage.slug_from_path(path)
     st = _stage.target_stage(path, stages, slug or None)
     if not st:
-        return {"decision": "allow"}  # not a governed artifact (journal, notes, src)
+        return _red_guard(path, doc, cfg)
     if not slug:
         return {"decision": "block", "reason": (
             "Stage-governed write '%s' without a resolvable task slug. %s"

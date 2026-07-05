@@ -444,6 +444,97 @@ def main():
         finally:
             stage_mod.active_slugs = orig_active_slugs
 
+    # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
+    def patch_git(gate, changed, slugs):
+        gate._lib.changed_code_files = lambda: changed
+        gate._stage.active_slugs = lambda: set(slugs)
+
+    BUG_FILES_APPROVED = {
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/contract.json": json.dumps(
+            {"scope_globs": ["src/main/java/cart/**", "src/test/**"], "modules": ["cart"]}),
+    }
+
+    # T4a Stop: prod code changed, no red-fact -> block with RED-ЭВИДЕНС
+    gate = load_gate("gate_stage_order")
+    tmp = make_root(STAGES_FULL_BUG, files=BUG_FILES_APPROVED,
+                    approvals=[("intake", "b0"), ("contract", "b0")])
+    with root_at(tmp):
+        patch_git(gate, ["src/main/java/cart/CartService.java"], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_no_red_block", out["decision"] == "block"
+              and "RED-ЭВИДЕНС" in out["reason"], out.get("reason", ""))
+
+    # T4b Stop: test-only change, no red-fact -> allow (repro work itself)
+    with root_at(make_root(STAGES_FULL_BUG, files=BUG_FILES_APPROVED,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/test/java/CartRegressionTest.java"], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_test_only_allow", out["decision"] == "allow", out.get("reason", ""))
+
+    # T4c Stop: prod code + valid red-fact -> allow
+    files_red = dict(BUG_FILES_APPROVED, **{
+        "docs/development/b0/repro.json": RED,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(make_root(STAGES_FULL_BUG, files=files_red,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/main/java/cart/CartService.java"], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_red_allow", out["decision"] == "allow", out.get("reason", ""))
+
+    # T4d Stop: Tier 0 diff cap exceeded -> block with ЛИМИТ TIER 0
+    with root_at(make_root(STAGES_FULL_BUG, files=files_red,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/main/java/cart/F%d.java" % i for i in range(6)], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_cap_block", out["decision"] == "block"
+              and "ЛИМИТ TIER 0" in out["reason"], out.get("reason", ""))
+
+    # T4e Stop: same 6-file diff on Tier 1 (hypothesis) -> no cap block
+    files_t1 = dict(files_red)
+    files_t1["docs/development/b0/intake.json"] = json.dumps(
+        dict(BUG_INTAKE_OK, root_cause_status="hypothesis"))
+    files_t1["docs/development/b0/diagnosis.md"] = "# RCA\n"
+    with root_at(make_root(STAGES_FULL_BUG, files=files_t1,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/main/java/cart/F%d.java" % i for i in range(6)], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_cap_tier1_ok", out["decision"] == "allow", out.get("reason", ""))
+
+    # T4f PreToolUse: prod-code write w/o red-fact -> block; test write -> allow
+    gate2 = load_gate("gate_stage_order")
+    tmp = make_root(STAGES_FULL_BUG, files=BUG_FILES_APPROVED,
+                    approvals=[("intake", "b0"), ("contract", "b0")])
+    with root_at(tmp):
+        gate2._stage.active_slugs = lambda: {"b0"}
+        out = gate2.run(write_event("src/main/java/cart/CartService.java"))
+        check("pre_prod_block", out["decision"] == "block", out.get("reason", ""))
+        out = gate2.run(write_event("src/test/java/CartRegressionTest.java"))
+        check("pre_test_allow", out["decision"] == "allow", out.get("reason", ""))
+
+    # T4g vdo: bug tier0, TEST-ONLY diff -> allow (repro-stage turn owes nothing)
+    vdo = load_gate("validate_development_output")
+    tmp = make_root(STAGES_FULL_BUG, files=dict(BUG_FILES_APPROVED, **{
+        "src/test/java/CartRegressionTest.java": TEST_SRC}))
+    with root_at(tmp):
+        vdo._lib.changed_code_files = lambda: ["src/test/java/CartRegressionTest.java"]
+        vdo._lib.git_changed_paths = lambda: [
+            "docs/development/b0/repro-request.json",
+            "src/test/java/CartRegressionTest.java"]
+        out = vdo.run({"hook_event_name": "Stop"})
+        check("vdo_test_only_allow", out["decision"] == "allow", out.get("reason", ""))
+
+    # T4h vdo: bug tier0, PRODUCTION diff -> journal/verification demanded as before
+    with root_at(make_root(STAGES_FULL_BUG, files=BUG_FILES_APPROVED)):
+        vdo._lib.changed_code_files = lambda: ["src/main/java/cart/CartService.java"]
+        vdo._lib.git_changed_paths = lambda: [
+            "docs/development/b0/intake.json",
+            "src/main/java/cart/CartService.java"]
+        out = vdo.run({"hook_event_name": "Stop"})
+        check("vdo_prod_still_blocks", out["decision"] == "block"
+              and "journal.md" in out["reason"], out.get("reason", ""))
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 
