@@ -98,8 +98,12 @@ def produce_for(slug, req, cmd_template, timeout):
         result, note = "error", "single test command could not run: %s" % tail
     elif rc == -2:
         result, note = "error", "single test command timed out after %ss" % timeout
-    else:
+    elif rc > 0:
         result, note = "red", "exit %s" % rc
+    else:
+        # signal-killed / abnormal termination is NOT evidence the test
+        # encodes the bug - a false red-fact here would unlock implement
+        result, note = "error", "abnormal termination (rc %s): %s" % (rc, tail)
     fact = {"result": result, "test_id": req["test_id"], "exit_code": rc,
             "tree": tree, "note": note}
     _write_fact(slug, fact)

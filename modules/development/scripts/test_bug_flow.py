@@ -410,6 +410,40 @@ def main():
         check("grepro_feature_noop",
               not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "repro.json")))
 
+    # T3f signal-killed process -> error, not false red
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        # monkeypatch run_command to simulate signal-kill (rc -9)
+        orig_run_command = grepro._lib.run_command
+        try:
+            grepro._lib.run_command = lambda cmd, t: (-9, "killed")
+            grepro.run(stop_event())
+            fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+            check("grepro_signal_error", fact["result"] == "error" and fact["exit_code"] == -9, fact)
+        finally:
+            grepro._lib.run_command = orig_run_command
+
+    # T3g _active_bug_slugs filter: tiers 0/1 only, feature excluded
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b2/intake.json": json.dumps(dict(BUG_INTAKE_OK, behavior_change=True)),
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        # patch only the git seam: _stage.active_slugs
+        stage_mod = grepro._stage
+        orig_active_slugs = stage_mod.active_slugs
+        try:
+            stage_mod.active_slugs = lambda: {"b0", "b2", "f0"}
+            result = grepro._active_bug_slugs()
+            check("grepro_slug_filter", result == ["b0"], f"got {result}")
+        finally:
+            stage_mod.active_slugs = orig_active_slugs
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 
