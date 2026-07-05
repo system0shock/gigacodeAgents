@@ -99,15 +99,32 @@ feature="$(printf '%s' '{"prompt":"/develop-feature plan-only payment retry"}' |
 printf '%s' "$feature" | grep -q '"decision": "allow"'
 
 # validate_development_output triggers from the working tree, not the message,
-# and validates only dev dirs in the CURRENT change. Use an isolated GIGACODE_ROOT
-# git fixture with a CHANGED but incomplete dev dir so the check is deterministic.
-vdo_root="$(mktemp -d)"
-mkdir -p "$vdo_root/docs/development/sample"
-printf 'partial\n' > "$vdo_root/docs/development/sample/journal.md"
-git -C "$vdo_root" init -q
-git -C "$vdo_root" add -A
-missing="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"done"}' | GIGACODE_ROOT="$vdo_root" "$python_cmd" .gigacode/hooks/gates/validate_development_output.py)"
-rm -rf "$vdo_root"
+# and validates only dev dirs in the CURRENT change. Requirements are
+# STAGE-PROGRESSIVE (cce6f89): a task dir owes only what its maturity implies.
+# Two isolated GIGACODE_ROOT git fixtures pin both sides of that contract.
+#
+# (a) intake-only: a journal-only dir with NO production-code change owes
+#     nothing yet -> allow. This is the deadlock regression cce6f89 closed;
+#     the pre-revision gate wrongly demanded the full artifact set here.
+vdo_allow_root="$(mktemp -d)"
+mkdir -p "$vdo_allow_root/docs/development/sample"
+printf 'partial\n' > "$vdo_allow_root/docs/development/sample/journal.md"
+git -C "$vdo_allow_root" init -q
+git -C "$vdo_allow_root" add -A
+intake_only="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"done"}' | GIGACODE_ROOT="$vdo_allow_root" "$python_cmd" .gigacode/hooks/gates/validate_development_output.py)"
+rm -rf "$vdo_allow_root"
+printf '%s' "$intake_only" | grep -q '"decision": "allow"'
+#
+# (b) code changed but verification.md absent: implement-maturity now owes
+#     journal.md + verification.md -> hard block (message is irrelevant).
+vdo_block_root="$(mktemp -d)"
+mkdir -p "$vdo_block_root/docs/development/sample" "$vdo_block_root/src/main/java"
+printf 'partial\n' > "$vdo_block_root/docs/development/sample/journal.md"
+printf 'class App {}\n' > "$vdo_block_root/src/main/java/App.java"
+git -C "$vdo_block_root" init -q
+git -C "$vdo_block_root" add -A
+missing="$(printf '%s' '{"hook_event_name":"Stop","last_assistant_message":"done"}' | GIGACODE_ROOT="$vdo_block_root" "$python_cmd" .gigacode/hooks/gates/validate_development_output.py)"
+rm -rf "$vdo_block_root"
 printf '%s' "$missing" | grep -q '"decision": "block"'
 
 "$python_cmd" -m json.tool .gigacode/hooks/router.config.json >/dev/null

@@ -135,15 +135,20 @@ def test_pass():
         shutil.rmtree(root, ignore_errors=True)
 
 
-def test_verdict_tree_no_code():
-    """No changed code files -> tree is an empty (but present) map."""
+def test_verdict_no_code_skips():
+    """No changed code files -> gate skips production entirely (guard 9aacf8d):
+    running tests against an unchanged tree and recording pass would self-grant
+    delivery on a plan-only Stop via an empty-tree verdict. No verdict.json is
+    written; any stale prior verdict is left in place for the empty-tree/stale
+    predicate to invalidate."""
     g = load_gate("gate_verdict")
     root = make_repo(test_exit=0, with_code=False)
     try:
         with root_at(root):
-            g.run(stop_event())
-        v = read_verdict(root)
-        check("verdict_tree_empty_dict", v.get("tree") == {}, v.get("tree"))
+            decision = g.run(stop_event())
+        check("verdict_no_code_allow", decision.get("decision") == "allow", decision)
+        check("verdict_no_code_not_written",
+              not os.path.exists(verdict_path(root)), verdict_path(root))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -334,7 +339,7 @@ def test_budget_seeded_dropped():
 
 def main():
     test_pass()
-    test_verdict_tree_no_code()
+    test_verdict_no_code_skips()
     test_fail()
     test_no_production()
     test_mechanical_risk_fields()

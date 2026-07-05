@@ -392,11 +392,26 @@ def test_matrix():
                  files={"docs/development/card/verdict.json":
                         json.dumps({"result": "fail"})}) == "block")
 
-    # 8. delivery with verdict result=pass -> allow
+    # 8. delivery with a VALID pass verdict -> allow. Valid = result:pass AND a
+    #    fresh, non-empty tree whose stored hashes still match the code on disk
+    #    (P2.3 freshness). An empty tree is NOT a valid pass since the empty-tree
+    #    guard (9aacf8d) — see delivery_empty_tree_block below.
+    _code = "class App {}\n"
+    _digest = hashlib.sha256(_code.encode("utf-8")).hexdigest()
     check("delivery_verdict_pass_allow",
           decide(g, "docs/development/card/pr-summary.md", stages_obj=FULL_STAGES,
+                 files={"src/main/java/App.java": _code,
+                        "docs/development/card/verdict.json":
+                        json.dumps({"result": "pass",
+                                    "tree": {"src/main/java/App.java": _digest}})})
+          == "allow")
+
+    # 8a. delivery with an empty-tree pass verdict -> block (a verdict that binds
+    #     no code cannot self-grant delivery; guard 9aacf8d / _stage empty-tree).
+    check("delivery_empty_tree_block",
+          decide(g, "docs/development/card/pr-summary.md", stages_obj=FULL_STAGES,
                  files={"docs/development/card/verdict.json":
-                        json.dumps({"result": "pass", "tree": {}})}) == "allow")
+                        json.dumps({"result": "pass", "tree": {}})}) == "block")
 
     # 8b. delivery with missing/corrupt verdict.json -> block (not crash)
     check("delivery_missing_verdict_block",
@@ -657,11 +672,21 @@ def test_stop_invariant():
     check("stop_in_order_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT},
                       approvals=[("intake", "card")]) == "allow")
-    # delivery in order: pr-summary + a passing verdict -> allow
+    # delivery in order: a complete honest end-state — intake+contract approved,
+    # in-scope code present, pr-summary, and a VALID pass verdict whose non-empty
+    # tree hashes match that code on disk (empty-tree pass no longer opens
+    # delivery since 9aacf8d) -> allow.
+    _stop_code = "class X"
+    _stop_tree = {"src/cards/X.kt":
+                  hashlib.sha256(_stop_code.encode("utf-8")).hexdigest()}
     check("stop_delivery_in_order_allow",
-          stop_decide(files={"docs/development/card/pr-summary.md": "done",
+          stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
+                             "docs/development/card/contract.json": _STOP_CONTRACT,
+                             "src/cards/X.kt": _stop_code,
+                             "docs/development/card/pr-summary.md": "done",
                              "docs/development/card/verdict.json":
-                             json.dumps({"result": "pass", "tree": {}})})
+                             json.dumps({"result": "pass", "tree": _stop_tree})},
+                      approvals=[("intake", "card"), ("contract", "card")])
           == "allow")
     # source-ordering: changed code without an approved contract -> block
     check("stop_source_without_contract_block",
