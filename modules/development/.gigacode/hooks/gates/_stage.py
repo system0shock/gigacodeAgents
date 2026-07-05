@@ -190,9 +190,39 @@ def active_slugs():
     return slugs
 
 
-def target_stage(path, stages):
-    """First stage whose writes-glob matches the path; None if ungoverned."""
+def stage_applies(st, slug):
+    """Optional per-stage `when` clause filters by the slug's flow profile
+    (spec §4): {"task_type": [...], "tier_max": N}. Absent clause -> stage
+    applies to every flow (feature behavior unchanged)."""
+    when = st.get("when")
+    if not isinstance(when, dict):
+        return True
+    ttype, tier = flow_profile(slug)
+    types = when.get("task_type")
+    if isinstance(types, list) and ttype not in types:
+        return False
+    tier_max = when.get("tier_max")
+    if isinstance(tier_max, int) and (tier is None or tier > tier_max):
+        return False
+    return True
+
+
+def stage_entry_requires(st, slug):
+    """entry_requires with per-flow overrides: first matching override wins,
+    else the base list. This is how implement swaps tasks.md for the red-fact
+    on bug Tier 0/1 without forking the canonical stage list."""
+    for ov in st.get("entry_requires_overrides", []):
+        if isinstance(ov, dict) and stage_applies({"when": ov.get("when")}, slug):
+            return ov.get("entry_requires", [])
+    return st.get("entry_requires", [])
+
+
+def target_stage(path, stages, slug=None):
+    """First APPLICABLE stage whose writes-glob matches the path; None if
+    ungoverned. slug enables the per-flow `when` filter."""
     for st in stages:
+        if slug is not None and not stage_applies(st, slug):
+            continue
         for glob in st.get("writes", []):
             if _lib.matches_globs(path, [glob]):
                 return st
@@ -299,6 +329,32 @@ def predicate_holds(pred, slug, cfg):
         if missing:
             return False, "заполни поля contract.json: " + ", ".join(missing)
         return True, "contract_complete"
+    if ptype == "red_fact":
+        # Spec §3.3 red-evidence: machine-owned repro.json must record a RED
+        # run of the declared regression test, and the declared test files
+        # must be byte-identical NOW (editing the test after red re-arms
+        # this). A human-approved exception code substitutes for red (§3.6).
+        code = _bug_exception(slug)
+        if code:
+            return True, "exception:" + code
+        target = artifact_path(
+            pred.get("artifact", "docs/development/<slug>/repro.json"), slug)
+        try:
+            with open(target, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return False, "red_fact:missing"
+        if data.get("result") != "red":
+            return False, "red_fact:not-red"
+        tree = data.get("tree")
+        if not isinstance(tree, dict) or not tree:
+            return False, "red_fact:empty-tree"
+        for rel, digest in tree.items():
+            current = _lib.file_sha256(
+                os.path.join(_lib.root(), *str(rel).split("/"))) or "absent"
+            if current != digest:
+                return False, "red_fact:stale"
+        return True, "red_fact"
     raise ValueError("unknown predicate type: " + repr(ptype))
 
 
@@ -315,8 +371,10 @@ def stage_status(slug, doc):
     stages = sorted(doc.get("stages", []), key=lambda s: s.get("order", 0))
     out = []
     for st in stages:
+        if not stage_applies(st, slug):
+            continue
         met, unmet = [], []
-        for pred in st.get("entry_requires", []):
+        for pred in stage_entry_requires(st, slug):
             try:
                 ok, label = predicate_holds(pred, slug, cfg)
             except ValueError as exc:

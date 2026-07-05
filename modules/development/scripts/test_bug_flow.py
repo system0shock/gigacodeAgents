@@ -205,6 +205,132 @@ def main():
     with root_at(tmp):
         check("exception_unapproved_void", stage_mod._bug_exception("s7") == "")
 
+    # T2 fixture: full bug flow with repro stage + implement overrides
+    STAGES_FULL_BUG = dict(STAGES_BUG, **{
+        "machine_owned": ["docs/development/*/verdict.json",
+                          "docs/development/*/repro.json"],
+        "bug_tier0_max_files": 5,
+        "stages": [
+            {"id": "intake", "order": 0,
+             "writes": ["docs/development/*/intake.json"], "entry_requires": []},
+            {"id": "contract", "order": 1,
+             "writes": ["docs/development/*/contract.json"],
+             "entry_requires": [{"type": "intake_complete"},
+                                {"type": "approval", "stage": "intake"}]},
+            {"id": "plan", "order": 2,
+             "writes": ["openspec/changes/*/proposal.md",
+                        "openspec/changes/*/design.md",
+                        "openspec/changes/*/tasks.md"],
+             "entry_requires": [{"type": "contract_complete"},
+                                {"type": "approval", "stage": "contract"}]},
+            {"id": "repro", "order": 3,
+             "when": {"task_type": ["bug"], "tier_max": 1},
+             "writes": ["docs/development/*/repro-request.json",
+                        "docs/development/*/diagnosis.md"],
+             "entry_requires": [{"type": "intake_complete"},
+                                {"type": "approval", "stage": "intake"}]},
+            {"id": "implement", "order": 4, "writes": [],
+             "entry_requires": [{"type": "file_exists",
+                                 "artifact": "openspec/changes/<slug>/tasks.md"}],
+             "entry_requires_overrides": [
+                {"when": {"task_type": ["bug"], "tier_max": 0},
+                 "entry_requires": [{"type": "red_fact",
+                                     "artifact": "docs/development/<slug>/repro.json"}]},
+                {"when": {"task_type": ["bug"], "tier_max": 1},
+                 "entry_requires": [{"type": "red_fact",
+                                     "artifact": "docs/development/<slug>/repro.json"},
+                                    {"type": "file_exists",
+                                     "artifact": "docs/development/<slug>/diagnosis.md"}]}]},
+            {"id": "delivery", "order": 5,
+             "writes": ["docs/development/*/pr-summary.md"],
+             "entry_requires": [{"type": "verdict_pass",
+                                 "artifact": "docs/development/<slug>/verdict.json"}]},
+        ],
+    })
+
+    # T2a when-clause: repro applies to bug tier 0/1, not to feature / tier 2
+    repro_st = STAGES_FULL_BUG["stages"][3]
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b2/intake.json": json.dumps(dict(BUG_INTAKE_OK, behavior_change=True)),
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        check("when_bug0", stage_mod.stage_applies(repro_st, "b0"))
+        check("when_bug2", not stage_mod.stage_applies(repro_st, "b2"))
+        check("when_feature", not stage_mod.stage_applies(repro_st, "f0"))
+        check("when_absent_clause", stage_mod.stage_applies(STAGES_FULL_BUG["stages"][0], "f0"))
+
+    # T2b entry_requires overrides: tier0 -> red_fact only; tier1 -> +diagnosis; feature -> tasks.md
+    impl_st = STAGES_FULL_BUG["stages"][4]
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b1/intake.json": json.dumps(dict(BUG_INTAKE_OK, root_cause_status="hypothesis")),
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        check("ov_tier0", [p["type"] for p in stage_mod.stage_entry_requires(impl_st, "b0")] == ["red_fact"])
+        check("ov_tier1", [p["type"] for p in stage_mod.stage_entry_requires(impl_st, "b1")] == ["red_fact", "file_exists"])
+        check("ov_feature", [p["type"] for p in stage_mod.stage_entry_requires(impl_st, "f0")] == ["file_exists"])
+
+    # T2c red_fact predicate matrix
+    import hashlib
+    TEST_SRC = "class CartRegressionTest { }\n"
+    sha = hashlib.sha256(TEST_SRC.encode()).hexdigest()
+    RED = json.dumps({"result": "red", "test_id": "CartRegressionTest",
+                      "exit_code": 1, "tree": {"src/test/java/CartRegressionTest.java": sha},
+                      "note": "exit 1"})
+    cfg2 = {"intake_required": STAGES_BUG["intake_required"], "contract_required": []}
+    PRED = {"type": "red_fact", "artifact": "docs/development/<slug>/repro.json"}
+    base_files = {"docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+                  "src/test/java/CartRegressionTest.java": TEST_SRC}
+    tmp = make_root(STAGES_FULL_BUG, files=dict(base_files, **{
+        "docs/development/b0/repro.json": RED}))
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
+        check("red_ok", ok and label == "red_fact", label)
+    tmp = make_root(STAGES_FULL_BUG, files=base_files)
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
+        check("red_missing", not ok and label == "red_fact:missing", label)
+    tmp = make_root(STAGES_FULL_BUG, files=dict(base_files, **{
+        "docs/development/b0/repro.json": RED.replace('"red"', '"not-red"')}))
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
+        check("red_notred", not ok and label == "red_fact:not-red", label)
+    tmp = make_root(STAGES_FULL_BUG, files=dict(base_files, **{
+        "docs/development/b0/repro.json": RED,
+        "src/test/java/CartRegressionTest.java": TEST_SRC + "// edited\n"}))
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
+        check("red_stale", not ok and label == "red_fact:stale", label)
+    # exception substitutes for red (approved intake with exception code)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/bx/intake.json": json.dumps(dict(
+            BUG_INTAKE_OK, repro_status="not-reproducible", exception="observability-first"))},
+        approvals=[("intake", "bx")])
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "bx", cfg2)
+        check("red_exception", ok and label == "exception:observability-first", label)
+
+    # T2d PreToolUse: repro-request write blocked before approval:intake, allowed after
+    gate = load_gate("gate_stage_order")
+    def write_event(path):
+        return {"hook_event_name": "PreToolUse", "tool_name": "Write",
+                "tool_input": {"file_path": path}}
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+    with root_at(tmp):
+        out = gate.run(write_event("docs/development/b0/repro-request.json"))
+        check("repro_write_blocked", out["decision"] == "block", out.get("reason", ""))
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)},
+        approvals=[("intake", "b0")])
+    with root_at(tmp):
+        out = gate.run(write_event("docs/development/b0/repro-request.json"))
+        check("repro_write_allowed", out["decision"] == "allow", out.get("reason", ""))
+        # machine-owned: agent write to repro.json always blocked
+        out = gate.run(write_event("docs/development/b0/repro.json"))
+        check("repro_json_machine_owned", out["decision"] == "block", out.get("reason", ""))
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 

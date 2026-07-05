@@ -85,8 +85,10 @@ def _stop_invariant():
                 for g in st.get("writes", []))
             if not present:
                 continue
+            if not _stage.stage_applies(st, slug):
+                continue
             try:
-                for pred in st.get("entry_requires", []):
+                for pred in _stage.stage_entry_requires(st, slug):
                     ok, label = _stage.predicate_holds(pred, slug, cfg)
                     if not ok:
                         bad.append("артефакт стадии '%s' (%s) есть, но НЕ выполнено %s"
@@ -147,9 +149,10 @@ def run(event):
     machine_owned = doc.get("machine_owned", [])
     if machine_owned and _lib.matches_globs(path, machine_owned):
         return {"decision": "block", "reason": (
-            "'%s' — машинно-производимый артефакт (его пишет gate_verdict в "
-            "процессе роутера из реальных тестов). Агент его не пишет: result "
-            "нельзя проставить вручную. %s" % (path, ESCAPE))}
+            "'%s' — машинно-производимый артефакт (его пишет машинный гейт "
+            "(gate_verdict / gate_repro) в процессе роутера из реальных "
+            "прогонов). Агент его не пишет: result нельзя проставить "
+            "вручную. %s" % (path, ESCAPE))}
     # Frozen-after-approval (WI-8/P6): once a stage artifact has been approved
     # (its scope confirmed), the agent cannot edit it — an amend must go through
     # a fresh human re-approval. Otherwise the agent could widen contract.scope
@@ -171,17 +174,17 @@ def run(event):
                     % (path, appr, fslug, appr, appr, fslug, ESCAPE))}
     stages = doc["stages"]
     cfg = _stage.cfg_from_doc(doc)
-    st = _stage.target_stage(path, stages)
+    slug = _stage.slug_from_path(path)
+    st = _stage.target_stage(path, stages, slug or None)
     if not st:
         return {"decision": "allow"}  # not a governed artifact (journal, notes, src)
-    slug = _stage.slug_from_path(path)
     if not slug:
         return {"decision": "block", "reason": (
             "Stage-governed write '%s' without a resolvable task slug. %s"
             % (path, ESCAPE))}
     unmet = []
     try:
-        for pred in st.get("entry_requires", []):
+        for pred in _stage.stage_entry_requires(st, slug):
             ok, label = _stage.predicate_holds(pred, slug, cfg)
             if not ok:
                 unmet.append(label)
