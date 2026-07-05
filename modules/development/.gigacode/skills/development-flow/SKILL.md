@@ -122,15 +122,19 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    `openspec validate <slug> --strict`.
 6. В `plan-only` — на этом остановись: артефакты плана готовы.
 7. В `implement`: git safety → **оркестратор-цикл по tasks.md:**
-   - Прочитай `openspec/changes/<slug>/tasks.md`, найди первый `[ ]`.
-   - Запусти субагента `coder` для этой **одной** задачи (передай описание +
-     `scope_globs` из `contract.json`).
+   - Прочитай `openspec/changes/<slug>/tasks.md`, возьми первую **группу**
+     (секция `## N.`) с незакрытыми `[ ]`.
+   - Запусти **одного** субагента `coder` на всю группу (передай пункты
+     группы + `scope_globs` из `contract.json`). Не дроби диспатч на
+     отдельные чекбоксы — группа задумана как связный срез работы; только
+     огромную группу (>5 пунктов по разным файлам) разбей по смыслу.
    - После coder: lightweight-проверка — `compile` (`mvnw compile -q` /
-     `gradlew compileJava`) для структурных задач, или targeted test
-     (`mvnw test -Dtest=<TestClass>`) для задач-тестов. **Полный test suite —
+     `gradlew compileJava`) для структурных групп, или targeted test
+     (`mvnw test -Dtest=<TestClass>`) для групп-тестов. **Полный test suite —
      только на финальном Stop** (`gate_verdict`), не запускай его в цикле.
-   - Отметь `[x]` в `tasks.md` (checkbox-обновления разрешены — tasks.md не frozen).
-   - Повторяй, пока все `[x]`.
+   - Отметь `[x]` выполненные пункты группы (checkbox-обновления разрешены —
+     tasks.md не frozen).
+   - Повторяй, пока все группы не закрыты.
    - После всех `[x]` → **ЗАВЕРШИ ХОД**: Stop запустит `gate_verdict`
      (полный `test.command` → `verdict.json`).
 8. `verifier`: прогон настроенной `test.command`, evidence в `verification.md`.
