@@ -105,6 +105,63 @@ def _intake_empty(value):
     return False
 
 
+# Spec 2026-07-05 §3.2: enum vocabularies for the bug triage fields. The tier
+# is a PURE function of confirmed intake fields (P4: never the agent's stated
+# confidence) — the human confirms the whole triage at the single intake stop.
+BUG_ENUMS = {
+    "expected_basis": ("test", "docs", "obvious-defect", "de-facto"),
+    "root_cause_status": ("identified", "hypothesis"),
+    "repro_status": ("reproduced", "needs-info", "not-reproducible"),
+    "exception": ("no-runtime-surface", "untestable-surface",
+                  "observability-first"),
+}
+
+
+def bug_tier(data):
+    """Tier rule, first match: behavior change or ungrounded 'correct' -> 2
+    (a human must decide what correct means: full flow); root cause is only a
+    hypothesis -> 1 (diagnosis.md required); else 0 (standard fix)."""
+    if data.get("behavior_change") is True:
+        return 2
+    if _intake_empty(data.get("expected_basis")) or _intake_empty(data.get("expected_ref")):
+        return 2
+    if data.get("root_cause_status") == "hypothesis":
+        return 1
+    return 0
+
+
+def flow_profile(slug):
+    """(task_type, tier) for a slug from its live intake.json. Tier is only
+    ever USED behind approval:intake (hash-bound), so an unconfirmed edit
+    cannot unlock anything: it invalidates the marker first."""
+    target = artifact_path("docs/development/<slug>/intake.json", slug)
+    try:
+        with open(target, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return "", None
+    ttype = data.get("task_type")
+    if ttype != "bug":
+        return (ttype if isinstance(ttype, str) else ""), None
+    return "bug", bug_tier(data)
+
+
+def _bug_exception(slug):
+    """Approved red-fact substitute (spec §3.6): the exception code counts only
+    while the intake approval marker is valid — i.e. the human confirmed THIS
+    intake content, exception included. Editing intake voids it (P2.1)."""
+    if not marker_valid(slug, "intake"):
+        return ""
+    target = artifact_path("docs/development/<slug>/intake.json", slug)
+    try:
+        with open(target, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return ""
+    code = data.get("exception")
+    return code if code in BUG_ENUMS["exception"] else ""
+
+
 def slug_from_path(path):
     for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
         m = rx.search(path)
@@ -207,6 +264,24 @@ def predicate_holds(pred, slug, cfg):
         missing = [field for field in required if _intake_empty(data.get(field))]
         if missing:
             return False, "заполни required-поля intake.json: " + ", ".join(missing)
+        if ttype == "bug":
+            bad = [f for f in BUG_ENUMS
+                   if not _intake_empty(data.get(f))
+                   and data.get(f) not in BUG_ENUMS[f]]
+            if bad:
+                return False, ("intake.json: недопустимые значения: " + ", ".join(
+                    "%s=%r (ожидается %s)" % (f, data.get(f), "|".join(BUG_ENUMS[f]))
+                    for f in bad))
+            # Tier 0/1 requires a reproduced bug or a human-approved exception
+            # (spec §3.6). Tier 2 goes to the full flow where the contract stop
+            # carries the decision, so repro_status alone does not block it.
+            if (data.get("repro_status") != "reproduced" and bug_tier(data) < 2
+                    and _intake_empty(data.get("exception"))):
+                return False, ("intake.json: repro_status=%r без exception-кода — "
+                               "для Tier 0/1 нужен воспроизводимый баг или "
+                               "исключение (%s), подтверждаемое человеком"
+                               % (data.get("repro_status"),
+                                  "|".join(BUG_ENUMS["exception"])))
         return True, "intake_complete"
     if ptype == "contract_complete":
         # WI-7/ADR-2: the scope freeze must be substantive before plan. Absent/
