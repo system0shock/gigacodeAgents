@@ -592,6 +592,54 @@ def main():
             check("empty_scope_raises", True)
         check("empty_scope_no_marker", not stage_mod.marker_valid("b0", "intake"))
 
+    # T6: gate_verdict -- bug trigger without OpenSpec + red-fact requirement
+    gverdict = load_gate("gate_verdict")
+
+    def run_verdict(tmp, slugs, changed):
+        gverdict._active_slugs = lambda: slugs
+        gverdict._lib.changed_code_files = lambda: changed
+        gverdict._lib.code_tree = lambda: {p: "x" for p in changed}
+        return gverdict.run({"hook_event_name": "Stop", "session_id": "t"})
+
+    # T6a bug tier0, suite green, red-fact valid -> verdict pass + flow block
+    tmp = make_root(STAGES_FULL_BUG, files=dict(files_red, **{
+        ".gigacode/quality-gates.json": QG_GREEN}))  # suite exit 0
+    with root_at(tmp):
+        run_verdict(tmp, ["b0"], ["src/main/java/cart/CartService.java"])
+        v = json.load(open(os.path.join(tmp, "docs", "development", "b0", "verdict.json")))
+        check("verdict_bug_pass", v["result"] == "pass", v)
+        check("verdict_flow", v["flow"] == {"task_type": "bug", "tier": 0, "exception": None}, v)
+
+    # T6b bug tier0, suite green, NO red-fact -> fail naming red-fact
+    tmp = make_root(STAGES_FULL_BUG, files=dict(BUG_FILES_APPROVED, **{
+        ".gigacode/quality-gates.json": QG_GREEN}))
+    with root_at(tmp):
+        run_verdict(tmp, ["b0"], ["src/main/java/cart/CartService.java"])
+        v = json.load(open(os.path.join(tmp, "docs", "development", "b0", "verdict.json")))
+        check("verdict_no_red_fail", v["result"] == "fail"
+              and any("red-fact" in f for f in v["findings"]), v)
+
+    # T6c approved exception -> pass without red-fact, exception echoed
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_GREEN,
+        "docs/development/bx/intake.json": json.dumps(dict(
+            BUG_INTAKE_OK, repro_status="not-reproducible", exception="observability-first"))},
+        approvals=[("intake", "bx")])
+    with root_at(tmp):
+        run_verdict(tmp, ["bx"], ["src/main/java/cart/CartService.java"])
+        v = json.load(open(os.path.join(tmp, "docs", "development", "bx", "verdict.json")))
+        check("verdict_exception_pass", v["result"] == "pass"
+              and v["flow"]["exception"] == "observability-first", v)
+
+    # T6d feature slug WITHOUT openspec tasks.md -> still no verdict (unchanged)
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_GREEN,
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+    with root_at(tmp):
+        run_verdict(tmp, ["f0"], ["src/x.py"])
+        check("verdict_feature_needs_openspec",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "verdict.json")))
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 
