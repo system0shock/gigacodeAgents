@@ -73,8 +73,8 @@ def _apply_ready(slug):
                            "apply_ready_cli_unavailable: %s" % slug)
         tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
         return ("ready" if os.path.isfile(tasks) else "blocked"), "fallback"
-    return (("ready" if data.get("state") == "ready" else "blocked"),
-            str(data.get("state")))
+    state = str(data.get("state"))
+    return ("ready" if state in ("ready", "all_done") else "blocked"), state
 
 
 def _stop_invariant():

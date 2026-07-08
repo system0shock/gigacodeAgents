@@ -899,6 +899,35 @@ def test_apply_ready():
         g._stage.active_slugs = orig_active
 
 
+def test_apply_ready_state_all_done_allow():
+    """`openspec instructions apply --json` can report state "all_done" (all
+    tasks [x], change ready to archive) -- that IS a valid plan, not an
+    unstarted one, so it must be treated as apply-ready, not blocked. Stubs
+    gate_spec_structure.openspec_instructions directly (module-attribute
+    monkeypatch, same seam _apply_ready calls through) since exercising the
+    real "ready"/"all_done" CLI states (vs. the CLI-unavailable fallback
+    covered by test_apply_ready) needs no subprocess at all."""
+    g = load_gate("gate_stage_order")
+    orig_changed = g._lib.changed_code_files
+    orig_active = g._stage.active_slugs
+    orig_instructions = g.gate_spec_structure.openspec_instructions
+    try:
+        g._lib.changed_code_files = lambda: ["src/cards/X.kt"]
+        g._stage.active_slugs = lambda: {"card"}
+        g.gate_spec_structure.openspec_instructions = (
+            lambda artifact, slug: {"state": "all_done"})
+        tmp = make_root(stages_obj=STOP_STAGES, files=_APPLY_READY_FEAT_FILES,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        with root_at(tmp):
+            out = g.run({"hook_event_name": "Stop"})
+            check("apply_ready_state_all_done_allow",
+                  out["decision"] == "allow", out)
+    finally:
+        g._lib.changed_code_files = orig_changed
+        g._stage.active_slugs = orig_active
+        g.gate_spec_structure.openspec_instructions = orig_instructions
+
+
 def test_marker_hash_binding():
     """P2.1: маркер валиден только пока sha256 (теперь sha256_map, Task 2)
     совпадает с текущим артефактом. task_type НЕ 'feature', чтобы
@@ -1099,6 +1128,7 @@ def main():
     test_machine_owned()
     test_stop_invariant()
     test_apply_ready()
+    test_apply_ready_state_all_done_allow()
     test_openspec_repartition()
     test_live_stages_repartition()
     test_confirm_is_agent_blocked()
