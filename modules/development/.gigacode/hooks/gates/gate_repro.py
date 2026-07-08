@@ -70,6 +70,11 @@ def _fact_fresh(slug, req):
     if not isinstance(tree, dict) or set(tree) != set(req["test_files"]):
         return False
     for rel, digest in tree.items():
+        # I1: an "absent" digest is never fresh -- force re-produce (which,
+        # if the file is still genuinely absent, writes an "error" fact
+        # instead of idempotently reusing a stale ghost red-fact forever).
+        if digest == "absent":
+            return False
         current = _lib.file_sha256(
             os.path.join(_lib.root(), *rel.split("/"))) or "absent"
         if current != digest:
@@ -85,11 +90,26 @@ def _write_fact(slug, fact):
 
 
 def produce_for(slug, req, cmd_template, timeout):
-    cmd = cmd_template.replace("{test_id}", req["test_id"])
-    rc, tail = _lib.run_command(cmd, timeout)
     tree = {rel: (_lib.file_sha256(os.path.join(_lib.root(), *rel.split("/")))
                   or "absent")
             for rel in req["test_files"]}
+    # I1 (final-review fix): a declared test_files entry that does not exist
+    # on disk can never encode the bug. Left unchecked, an "absent" digest in
+    # the tree matched "absent" == "absent" forever (the red_fact predicate's
+    # stale check), so a nonexistent declared file combined with a nonzero
+    # exit from the (probably unrelated) command minted a permanent ghost
+    # red-fact. Catch it BEFORE running anything: no command execution, an
+    # explicit "error" result naming the missing file(s), distinct exit_code
+    # (-3, distinguishing from -1 "could not run" and -2 "timed out").
+    missing = [rel for rel, digest in tree.items() if digest == "absent"]
+    if missing:
+        fact = {"result": "error", "test_id": req["test_id"], "exit_code": -3,
+                "tree": tree, "note": (
+                    "declared test_files missing on disk: %s" % ", ".join(missing))}
+        _write_fact(slug, fact)
+        return fact
+    cmd = cmd_template.replace("{test_id}", req["test_id"])
+    rc, tail = _lib.run_command(cmd, timeout)
     if rc == 0:
         result = "not-red"
         note = ("declared test PASSED on the current tree - it does not "

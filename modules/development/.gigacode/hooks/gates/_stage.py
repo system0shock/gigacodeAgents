@@ -350,6 +350,14 @@ def predicate_holds(pred, slug, cfg):
         if not isinstance(tree, dict) or not tree:
             return False, "red_fact:empty-tree"
         for rel, digest in tree.items():
+            # I1 (final-review fix): a recorded "absent" digest means the
+            # declared test file did not exist when the fact was produced. A
+            # nonexistent file can never encode a red test, so reject BEFORE
+            # (independent of) the stale comparison below -- otherwise a file
+            # that is STILL absent now would compute current == "absent" ==
+            # the recorded digest and look like a fresh match (ghost red-fact).
+            if digest == "absent":
+                return False, "red_fact:absent-file"
             current = _lib.file_sha256(
                 os.path.join(_lib.root(), *str(rel).split("/"))) or "absent"
             if current != digest:

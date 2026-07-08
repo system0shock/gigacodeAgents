@@ -302,6 +302,19 @@ def main():
     with root_at(tmp):
         ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
         check("red_stale", not ok and label == "red_fact:stale", label)
+    # I1: a recorded "absent" digest fails the predicate directly -- a
+    # nonexistent declared test file must never mint a valid red-fact, even
+    # though current-hash-or-"absent" == recorded-"absent" would otherwise
+    # look like a (ghost) match.
+    RED_ABSENT_DIGEST = json.dumps({
+        "result": "red", "test_id": "GhostTest", "exit_code": 1,
+        "tree": {"src/test/java/GhostTest.java": "absent"}, "note": "exit 1"})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro.json": RED_ABSENT_DIGEST})
+    with root_at(tmp):
+        ok, label = stage_mod.predicate_holds(PRED, "b0", cfg2)
+        check("red_absent_file", not ok and label == "red_fact:absent-file", label)
     # exception substitutes for red (approved intake with exception code)
     tmp = make_root(STAGES_FULL_BUG, files={
         "docs/development/bx/intake.json": json.dumps(dict(
@@ -443,6 +456,59 @@ def main():
             check("grepro_slug_filter", result == ["b0"], f"got {result}")
         finally:
             stage_mod.active_slugs = orig_active_slugs
+
+    # T3h (I1) reviewer's Probe A: repro-request.json declares a nonexistent
+    # test file -> produce_for does NOT run the (failing) single_command at
+    # all, and writes an "error" fact (not "red") whose tree marks the file
+    # "absent" for diagnosability.
+    REQ_ABSENT = json.dumps({"test_id": "GhostTest",
+                             "test_files": ["src/test/java/GhostTest.java"]})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,  # single_command exits 1
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ_ABSENT})
+        # NOTE: src/test/java/GhostTest.java is deliberately NOT written --
+        # the declared test file does not exist on disk.
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        calls = []
+        orig_run_command = grepro._lib.run_command
+        try:
+            grepro._lib.run_command = lambda cmd, t: (calls.append(cmd), (1, "x"))[1]
+            grepro.run(stop_event())
+            check("grepro_absent_command_not_run", calls == [], calls)
+        finally:
+            grepro._lib.run_command = orig_run_command
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_absent_error_not_red", fact["result"] == "error", fact)
+        check("grepro_absent_distinct_exit_code", fact["exit_code"] == -3, fact)
+        check("grepro_absent_tree_marks_absent",
+              fact["tree"].get("src/test/java/GhostTest.java") == "absent", fact)
+        check("grepro_absent_note_names_file",
+              "GhostTest.java" in fact["note"], fact)
+
+    # T3i (I1) _fact_fresh: a PRE-EXISTING red fact whose tree carries an
+    # "absent" digest (the declared file was deleted after a real red run, or
+    # hand-planted) must never be treated as fresh -- it forces re-produce.
+    # Since the file is genuinely absent, re-produce writes an "error" fact,
+    # NOT an idempotent re-use of the stale "red" one (which would otherwise
+    # mint a ghost red-fact forever).
+    STALE_ABSENT_RED = json.dumps({"result": "red", "test_id": "GhostTest",
+                                   "exit_code": 1,
+                                   "tree": {"src/test/java/GhostTest.java": "absent"},
+                                   "note": "exit 1"})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ_ABSENT,
+        "docs/development/b0/repro.json": STALE_ABSENT_RED})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        req = grepro._declared("b0")
+        check("fact_fresh_rejects_absent", grepro._fact_fresh("b0", req) is False)
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_absent_reproduces_not_stale_red", fact["result"] == "error", fact)
 
     # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
     def patch_git(gate, changed, slugs):
