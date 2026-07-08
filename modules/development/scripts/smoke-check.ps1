@@ -114,22 +114,111 @@ if ($feature -notmatch '"decision":\s*"allow"') {
 }
 
 # validate_development_output triggers from the working tree, not the message,
-# and validates only dev dirs in the CURRENT change. Use an isolated GIGACODE_ROOT
-# git fixture with a CHANGED but incomplete dev dir so the check is deterministic.
-$vdoRoot = Join-Path $env:TEMP "gigacode-smoke-vdo"
-Remove-Item -Recurse -Force $vdoRoot -ErrorAction SilentlyContinue
-$vdoDev = Join-Path $vdoRoot "docs/development/sample"
-New-Item -ItemType Directory -Force -Path $vdoDev | Out-Null
-Set-Content -Path (Join-Path $vdoDev "journal.md") -Value "partial" -Encoding utf8
-git -C $vdoRoot init -q
-git -C $vdoRoot add -A
-$env:GIGACODE_ROOT = $vdoRoot
+# and validates only dev dirs in the CURRENT change. Requirements are
+# STAGE-PROGRESSIVE (cce6f89): a task dir owes only what its maturity implies.
+# Two isolated GIGACODE_ROOT git fixtures pin both sides of that contract
+# (mirrors smoke-check.sh's vdo_allow_root/vdo_block_root, realigned in
+# 8ae54fe for sh only -- ps1 had drifted onto the stale pre-cce6f89
+# single-fixture "always block" assertion until this pass caught it).
+#
+# (a) intake-only: a journal-only dir with NO production-code change owes
+#     nothing yet -> allow. This is the deadlock regression cce6f89 closed;
+#     the pre-revision gate wrongly demanded the full artifact set here.
+$vdoAllowRoot = Join-Path $env:TEMP "gigacode-smoke-vdo-allow"
+Remove-Item -Recurse -Force $vdoAllowRoot -ErrorAction SilentlyContinue
+$vdoAllowDev = Join-Path $vdoAllowRoot "docs/development/sample"
+New-Item -ItemType Directory -Force -Path $vdoAllowDev | Out-Null
+Set-Content -Path (Join-Path $vdoAllowDev "journal.md") -Value "partial" -Encoding utf8
+git -C $vdoAllowRoot init -q
+git -C $vdoAllowRoot add -A
+$env:GIGACODE_ROOT = $vdoAllowRoot
+$intakeOnly = '{"hook_event_name":"Stop","last_assistant_message":"done"}' | python .gigacode/hooks/gates/validate_development_output.py
+Remove-Item Env:\GIGACODE_ROOT
+Remove-Item -Recurse -Force $vdoAllowRoot -ErrorAction SilentlyContinue
+if ($intakeOnly -notmatch '"decision":\s*"allow"') {
+  throw "validate_development_output did not allow an intake-only dir with no production-code change"
+}
+
+# (b) code changed but verification.md absent: implement-maturity now owes
+#     journal.md + verification.md -> hard block (message is irrelevant).
+$vdoBlockRoot = Join-Path $env:TEMP "gigacode-smoke-vdo-block"
+Remove-Item -Recurse -Force $vdoBlockRoot -ErrorAction SilentlyContinue
+$vdoBlockDev = Join-Path $vdoBlockRoot "docs/development/sample"
+New-Item -ItemType Directory -Force -Path $vdoBlockDev | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $vdoBlockRoot "src/main/java") | Out-Null
+Set-Content -Path (Join-Path $vdoBlockDev "journal.md") -Value "partial" -Encoding utf8
+Set-Content -Path (Join-Path $vdoBlockRoot "src/main/java/App.java") -Value "class App {}" -Encoding utf8
+git -C $vdoBlockRoot init -q
+git -C $vdoBlockRoot add -A
+$env:GIGACODE_ROOT = $vdoBlockRoot
 $missing = '{"hook_event_name":"Stop","last_assistant_message":"done"}' | python .gigacode/hooks/gates/validate_development_output.py
 Remove-Item Env:\GIGACODE_ROOT
-Remove-Item -Recurse -Force $vdoRoot -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $vdoBlockRoot -ErrorAction SilentlyContinue
 if ($missing -notmatch '"decision":\s*"block"') {
   throw "validate_development_output did not block a changed dev dir with missing artifacts"
 }
+
+# gate_repro (bugfix-flow-tiers spec 3.3): Stop-time MECHANICAL producer of
+# docs/development/<slug>/repro.json. A bug Tier 0 intake + a declared
+# repro-request.json pointed at quality-gates test.single_command records the
+# outcome: a failing declared test -> "red", a passing one -> "not-red".
+# Same isolated GIGACODE_ROOT git fixture idiom as the vdo fixture above.
+# JSON fixture files use -Encoding ascii (not utf8): Windows PowerShell 5.1's
+# utf8 encoding writes a BOM, and the gates parse these files with strict
+# Python encoding="utf-8" (no utf-8-sig tolerance) -- a BOM would break
+# json.load. All fixture content here is pure ASCII, so ascii is safe and BOM-free.
+$bugIntakeSmoke = '{"task_type":"bug","repro":"steps","expected":"e","actual":"a","severity":"high","understanding":"u","expected_basis":"obvious-defect","expected_ref":"NPE in CartService.total()","behavior_change":false,"root_cause":"null cart passed through","root_cause_status":"identified","repro_status":"reproduced","scope_globs":["src/main/java/cart/**"],"modules":["cart"]}'
+
+# (a) red: declared test command exits non-zero -> repro.json result "red"
+$reproRedRoot = Join-Path $env:TEMP "gigacode-smoke-repro-red"
+Remove-Item -Recurse -Force $reproRedRoot -ErrorAction SilentlyContinue
+$reproRedDev = Join-Path $reproRedRoot "docs/development/smoke-repro-red"
+New-Item -ItemType Directory -Force -Path $reproRedDev | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $reproRedRoot ".gigacode") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $reproRedRoot "src/test") | Out-Null
+Set-Content -Path (Join-Path $reproRedDev "intake.json") -Value $bugIntakeSmoke -Encoding ascii
+Set-Content -Path (Join-Path $reproRedRoot "src/test/SmokeRegressionTest.txt") -Value "smoke regression test" -Encoding utf8
+Set-Content -Path (Join-Path $reproRedDev "repro-request.json") -Value '{"test_id":"SmokeRegressionTest","test_files":["src/test/SmokeRegressionTest.txt"]}' -Encoding ascii
+Set-Content -Path (Join-Path $reproRedRoot ".gigacode/quality-gates.json") -Value '{"test":{"single_command":"python -c \"raise SystemExit(1)\" {test_id}"}}' -Encoding ascii
+git -C $reproRedRoot init -q
+git -C $reproRedRoot add -A
+$env:GIGACODE_ROOT = $reproRedRoot
+$redOut = '{"hook_event_name":"Stop","session_id":"smoke"}' | python .gigacode/hooks/gates/gate_repro.py
+$redFact = Get-Content (Join-Path $reproRedDev "repro.json") -Raw
+Remove-Item Env:\GIGACODE_ROOT
+Remove-Item -Recurse -Force $reproRedRoot -ErrorAction SilentlyContinue
+if ($redOut -notmatch '"decision":\s*"allow"') {
+  throw "gate_repro did not allow on Stop"
+}
+if ($redFact -notmatch '"result":\s*"red"') {
+  throw "gate_repro did not record a red fact for a failing declared test"
+}
+
+# (b) not-red: declared test command exits 0 -> repro.json result "not-red"
+$reproNotredRoot = Join-Path $env:TEMP "gigacode-smoke-repro-notred"
+Remove-Item -Recurse -Force $reproNotredRoot -ErrorAction SilentlyContinue
+$reproNotredDev = Join-Path $reproNotredRoot "docs/development/smoke-repro-notred"
+New-Item -ItemType Directory -Force -Path $reproNotredDev | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $reproNotredRoot ".gigacode") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $reproNotredRoot "src/test") | Out-Null
+Set-Content -Path (Join-Path $reproNotredDev "intake.json") -Value $bugIntakeSmoke -Encoding ascii
+Set-Content -Path (Join-Path $reproNotredRoot "src/test/SmokeRegressionTest.txt") -Value "smoke regression test" -Encoding utf8
+Set-Content -Path (Join-Path $reproNotredDev "repro-request.json") -Value '{"test_id":"SmokeRegressionTest","test_files":["src/test/SmokeRegressionTest.txt"]}' -Encoding ascii
+Set-Content -Path (Join-Path $reproNotredRoot ".gigacode/quality-gates.json") -Value '{"test":{"single_command":"python -c \"raise SystemExit(0)\" {test_id}"}}' -Encoding ascii
+git -C $reproNotredRoot init -q
+git -C $reproNotredRoot add -A
+$env:GIGACODE_ROOT = $reproNotredRoot
+$notredOut = '{"hook_event_name":"Stop","session_id":"smoke"}' | python .gigacode/hooks/gates/gate_repro.py
+$notredFact = Get-Content (Join-Path $reproNotredDev "repro.json") -Raw
+Remove-Item Env:\GIGACODE_ROOT
+Remove-Item -Recurse -Force $reproNotredRoot -ErrorAction SilentlyContinue
+if ($notredOut -notmatch '"decision":\s*"allow"') {
+  throw "gate_repro did not allow on Stop"
+}
+if ($notredFact -notmatch '"result":\s*"not-red"') {
+  throw "gate_repro did not record a not-red fact for a passing declared test"
+}
+Write-Host "gate_repro round-trip: red + not-red OK"
 
 python -m json.tool .gigacode/hooks/router.config.json | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -164,6 +253,11 @@ if ($LASTEXITCODE -ne 0) {
 python scripts/test_stage_order.py
 if ($LASTEXITCODE -ne 0) {
   throw "stage-order tests failed"
+}
+
+python scripts/test_bug_flow.py
+if ($LASTEXITCODE -ne 0) {
+  throw "bug-flow tests failed"
 }
 
 python scripts/test_quality_gates.py
