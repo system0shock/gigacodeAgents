@@ -45,9 +45,11 @@ Python и Node для хуков (хуки идут через кросс-пла
 ## 3. Конвейер агентов
 
 ```
-intake (главная сессия) → [confirm intake — человек]
-   → contract: заморозка scope → [confirm contract — человек]
-   → repo-context → OpenSpec propose (id = slug) → [STOP в plan-only]
+intake (главная сессия): intake.json + OpenSpec proposal.md/дельты (id = slug)
+   → [confirm intake — человек]
+   → repo-context (impact map)
+   → contract: заморозка scope + OpenSpec design.md/tasks.md, `--strict`
+   → [confirm contract — человек; STOP в plan-only]
    → coder (в рамках scope_globs) → verifier
    → Stop: gate_verdict → verdict.json → pr-summary (delivery, только при pass)
 ```
@@ -60,8 +62,9 @@ intake (главная сессия) → [confirm intake — человек]
   разрывает статический call-graph, и «кто читает этот топик» из кода по
   символам не видно.
 - Спека оформляется как OpenSpec-change (`proposal.md`, `design.md`,
-  `tasks.md`, дельты требований) и не идёт в работу, пока
-  `openspec validate --strict` не зелёный.
+  `tasks.md`, дельты требований) в две фазы, привязанные к чекпойнтам флоу:
+  `proposal.md` + дельты — на intake; `design.md` + `tasks.md` — на contract.
+  Не идёт в работу, пока `openspec validate --strict` не зелёный.
 - `coder` получает в инъекции конвенции кода/тестов и карту модулей и обязан
   выполнить Search Before Create (Serena `find_symbol`, фолбэк `rg`) перед
   каждым новым классом/функцией/модулем.

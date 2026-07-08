@@ -239,14 +239,16 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 Авторитетная спека ведётся через OpenSpec и живёт отдельно от рабочих заметок:
 
 - изменение оформляется как **change** в `openspec/changes/<id>/` (`proposal.md`,
-  `tasks.md`, дельты требований);
+  `design.md`, `tasks.md`, дельты требований), в две фазы, привязанные к
+  чекпойнтам флоу: `proposal.md` + дельты — на intake; `design.md` + `tasks.md`
+  — на contract;
 - не идёт в работу, пока `openspec validate <id> --strict` не зелёный;
 - после завершения **архивируется** (`openspec archive`) в `openspec/specs/` —
   так накапливается «текущая истина» по каждой capability.
 
-Рабочий процесс скиллов: `/opsx:propose "<идея>"` → заполнить и
-`openspec validate <id> --strict` → `/opsx:apply` → `/opsx:archive`. Правила
-формата — в `rules/openspec.md`.
+Рабочий процесс скиллов: `/opsx:propose "<идея>"` (фаза intake → фаза contract,
+по чекпойнтам дев-флоу) → `openspec validate <id> --strict` → `/opsx:apply` →
+`/opsx:archive`. Правила формата — в `rules/openspec.md`.
 
 ### Артефакты разработки
 
@@ -295,9 +297,8 @@ openspec, language-policy) и карту модулей. git-safety в конт�
 
 | Стадия | Артефакт | Чем открывается следующая |
 |---|---|---|
-| **intake** | `docs/development/<slug>/intake.json` | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
-| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
-| **plan** | `openspec/changes/<slug>/{proposal,design,tasks}.md` (id change = slug) | — (scope уже заморожен) |
+| **intake** | `docs/development/<slug>/intake.json` + `openspec/changes/<slug>/proposal.md` (+ спек-дельты, id change = slug) | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
+| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` + `openspec/changes/<slug>/{design,tasks}.md` | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
 | **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: на Stop `gate_verdict` пишет `verdict.json` по exit-коду `test.command` |
 | **delivery** | `docs/development/<slug>/pr-summary.md` | открывается только при `verdict.json = pass` |
 
@@ -317,9 +318,12 @@ QUICK_START, раздел «Обсервер».
 чекпойнт нужно подтвердить заново. Маркеры, записанные до этого обновления
 шаблона (без sha256), тоже считаются невалидными разово.
 
-**4. План (plan-only).** Готовится OpenSpec-change в `openspec/changes/<id>/`:
-зачем, дизайн, чеклист задач, дельты требований. Спека проходит
-`openspec validate --strict`. На этом этапе кода ещё нет.
+**4. План (двухфазно).** OpenSpec-change в `openspec/changes/<id>/` собирается по
+частям, на тех же двух чекпойнтах: `proposal.md` + дельты требований — на
+intake (до подтверждения); `design.md` + `tasks.md` — на contract, вместе с
+заморозкой scope. К концу contract change проходит
+`openspec validate --strict`. Отдельной стадии `plan` нет — обе половины
+живут внутри intake/contract. На этом этапе кода ещё нет.
 
 **5. Реализация (implement).** Перед каждым новым классом/функцией — **поиск
 существующего** (Serena или `rg`); `gate_existing_code` подсказывает, если

@@ -209,12 +209,20 @@ if ($stageRoute -notmatch '"permissionDecision":\s*"deny"') {
   throw "router did not deny a contract write without intake approval"
 }
 
-# plan<-contract (WI-7): an openspec proposal write without an approved contract blocks.
-$planBlock = '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/proposal.md"}}' | python .gigacode/hooks/gates/gate_stage_order.py
-if ($planBlock -notmatch '"decision":\s*"block"') {
-  throw "gate_stage_order did not block an openspec proposal without an approved contract"
+# 2-gate model (intake/contract, no plan stage): proposal.md is owned by intake
+# (entry_requires: []) -> free write, no approval needed yet.
+$proposalAllow = '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/proposal.md"}}' | python .gigacode/hooks/gates/gate_stage_order.py
+if ($proposalAllow -notmatch '"decision":\s*"allow"') {
+  throw "gate_stage_order did not allow an intake-stage proposal.md write"
 }
-Write-Host "gate_stage_order round-trip: contract + plan block + route deny OK"
+
+# design.md/tasks.md are owned by contract (entry_requires: intake_complete +
+# approval:intake) -> blocked until intake is confirmed.
+$designBlock = '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/design.md"}}' | python .gigacode/hooks/gates/gate_stage_order.py
+if ($designBlock -notmatch '"decision":\s*"block"') {
+  throw "gate_stage_order did not block a design.md write without intake approval"
+}
+Write-Host "gate_stage_order round-trip: contract block + proposal@intake allow + route deny OK"
 
 if (Get-Command openspec -ErrorAction SilentlyContinue) {
   # Use 'list --specs' not 'validate --strict': validate requires --type change
