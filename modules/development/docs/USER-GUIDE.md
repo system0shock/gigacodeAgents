@@ -245,8 +245,10 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 Авторитетная спека ведётся через OpenSpec и живёт отдельно от рабочих заметок:
 
 - изменение оформляется как **change** в `openspec/changes/<id>/` (`proposal.md`,
-  `design.md`, `tasks.md`, дельты требований), в две фазы, привязанные к
-  чекпойнтам флоу: `proposal.md` + дельты — на intake; `design.md` + `tasks.md`
+  дельты требований, `tasks.md`, и `design.md` — **когда есть архитектурное
+  решение/trade-off/риск**; для механической правки design опускается,
+  openspec не требует его для apply), в две фазы, привязанные к чекпойнтам
+  флоу: `proposal.md` + дельты — на intake; `design.md` (если нужен) + `tasks.md`
   — на contract;
 - не идёт в работу, пока `openspec validate <id> --strict` не зелёный;
 - после завершения **архивируется** (`openspec archive`) в `openspec/specs/` —
