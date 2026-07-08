@@ -53,8 +53,8 @@ Slug — единый идентификатор задачи насквозь: 
 OpenSpec change (`openspec/changes/<slug>/`). Создавай change строго с этим id
 (`openspec new change "<slug>"` / `/opsx:propose <slug>`), а не именем,
 выведенным из описания: гейты резолвят approvals и вердикт по slug из пути —
-при расхождении plan-стадия останется заблокированной, а `verdict.json` не
-будет произведён.
+при расхождении соответствующая стадия (intake/contract) останется
+заблокированной, а `verdict.json` не будет произведён.
 
 ## Required Context
 
