@@ -67,7 +67,7 @@
   </div>
 
   <div class="panel">
-    <span class="help" tabindex="0" data-tip="Фазы флоу: intake → contract → plan → implement → delivery. implement — производная фаза (нет в stages.json), выводится из правок кода; verify — внутри delivery. Карточки фаз раскрывают шаги и документы.">?</span>
+    <span class="help" tabindex="0" data-tip="Фазы флоу: intake → contract → implement → delivery. implement — производная фаза (нет в stages.json), выводится из правок кода; verify — внутри delivery. Карточки фаз раскрывают шаги и документы.">?</span>
     <div class="lbl">граф флоу</div>
     <div id="nowstrip" style="margin-bottom:12px;"></div>
     <div class="row" style="align-items:stretch;gap:4px;" id="phases"></div>
@@ -130,9 +130,8 @@
   // from stages.json). Delivery is the opaque one: it folds verification + validation
   // + delivery, and implement has no node — both are spelled out here.
   var STAGE_INFO = {
-    intake:   "Сбор задачи. Агент заполняет intake.json (тип, цель, критерии приёмки, understanding — пересказ задачи своими словами). Человек подтверждает понимание: confirm.py intake.",
-    contract: "Заморозка scope. Агент драфтит contract.json (scope_globs, modules) — границы изменений. Человек подтверждает (confirm.py contract); после этого контракт заморожен.",
-    plan:     "План (OpenSpec). Агент пишет proposal / design / tasks.md. Вход — только при заполненном и подтверждённом контракте.",
+    intake:   "Сбор задачи. Агент заполняет intake.json (тип, цель, критерии приёмки, understanding — пересказ задачи своими словами) и черновик OpenSpec proposal.md. Человек подтверждает понимание: confirm.py intake.",
+    contract: "Заморозка scope. Агент драфтит contract.json (scope_globs, modules) и OpenSpec design.md/tasks.md — границы изменений и план работ. Человек подтверждает (confirm.py contract); после этого контракт (и design/tasks) заморожены.",
     delivery: "Финал и сдача. Вход требует verdict.json result=pass — его пишет gate_verdict из РЕАЛЬНЫХ тестов на Stop (это верификация). Там же на Stop результат валидируется: diff ⊆ scope, тесты прогнаны, manifest ⇿ диск (validate_development_output). Стадия пишет pr-summary.md."
   };
   var SUB = { current:"текущая", done:"пройдена", ready:"готова", locked:"заблокирована" };
@@ -215,9 +214,9 @@
   var DOC_STATE = { present:["✓","var(--ok)"], approved:["✓ approved","var(--ok)"],
     frozen:["✓ заморожен","var(--ok)"], pending:["☐ ещё нет","var(--t3)"],
     optional:["☐ опц.","var(--t3)"] };
-  var PHASE_ORDER = ["intake","contract","plan","implement","delivery"];
+  var PHASE_ORDER = ["intake","contract","implement","delivery"];
 
-  // Build the 5-phase view: real stages from snapshot + synthetic implement.
+  // Build the 4-phase view: real stages from snapshot + synthetic implement.
   function phaseModel(snap){
     var byId2 = {}; ((snap.stage&&snap.stage.stages)||[]).forEach(function(s){ byId2[s.id]=s; });
     var current = snap.stage && snap.stage.current;
@@ -268,11 +267,12 @@
     function ofPhase(p){ return docs.filter(function(d){ return d.phase===p; }); }
     var im = snap.implement;
     var html = "";
-    // plan card (OpenSpec)
-    var plan = docs.filter(function(d){ return d.family==="openspec"; });
-    if(plan.length) html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--ok);border-radius:7px;padding:9px 11px;background:#13161f;margin-bottom:8px;">'+
-      '<div style="font-size:11px;color:var(--t2);margin-bottom:7px;"><b style="color:var(--ok)">plan</b> · OpenSpec</div>'+
-      '<div class="row" style="gap:5px;">'+plan.map(docChip).join("")+'</div></div>';
+    // openspec docs card (no dedicated "plan" phase any more: proposal.md lives
+    // under intake, design.md/tasks.md live under contract -- see documents() in observer.py)
+    var openspecDocs = docs.filter(function(d){ return d.family==="openspec"; });
+    if(openspecDocs.length) html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--ok);border-radius:7px;padding:9px 11px;background:#13161f;margin-bottom:8px;">'+
+      '<div style="font-size:11px;color:var(--t2);margin-bottom:7px;"><b style="color:var(--ok)">OpenSpec</b></div>'+
+      '<div class="row" style="gap:5px;">'+openspecDocs.map(docChip).join("")+'</div></div>';
     // implement card
     if(im && im.steps && im.steps.length) html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--info);border-radius:7px;padding:9px 11px;background:#13161f;margin-bottom:8px;">'+
       '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--t2);margin-bottom:7px;"><span><b style="color:var(--info)">implement</b> · код</span><span>'+esc(String(im.edits))+' правок · последняя '+(im.last_sec==null?"—":esc(String(im.last_sec))+"с")+'</span></div>'+
