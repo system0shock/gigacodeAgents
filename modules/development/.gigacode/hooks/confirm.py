@@ -75,7 +75,7 @@ def write_approval(stage, slug, via="cli"):
     # REQUIRED (missing -> ValueError) only when approval_required says so for
     # this slug's flow (feature vs bug, see _stage.approval_required).
     bound = [rel.replace("<slug>", slug)
-             for rel in _stage.APPROVAL_ARTIFACTS.get(stage, [])]
+             for rel in _stage.approval_candidates(stage, slug)]
     required = set(_stage.approval_required(stage, slug))
     sha_map = {}
     for rel in bound:

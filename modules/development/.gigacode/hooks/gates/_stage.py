@@ -57,13 +57,40 @@ def approval_artifact(stage, slug):
     return os.path.join(_lib.root(), *required[0].split("/"))
 
 
+def proposal_owner_stage(slug):
+    """The stage that OWNS writing proposal.md for this slug's flow.
+
+    feature -> intake (proposal is authored before the intake approval, which
+    binds it). bug Tier 2 -> contract: a bug intake carries only the triage
+    (no proposal.md), and the Tier 2 flow authors the whole openspec set
+    (proposal+design+tasks) on the contract phase, reviewed at the contract
+    stop. bug Tier 0/1 never write proposal.md; they keep intake as owner so
+    the freeze/candidate logic stays inert for them (no behavior change)."""
+    ttype, tier = flow_profile(slug)
+    return "contract" if (ttype == "bug" and tier == 2) else "intake"
+
+
+def approval_candidates(stage, slug):
+    """Candidate artifacts a stage's approval marker MAY bind for THIS slug's
+    flow (superset of approval_required; extras are soft, bound only if present
+    at confirm time). Same as APPROVAL_ARTIFACTS except that a bug Tier 2
+    binds proposal.md to CONTRACT (its owner stage), so editing the proposal
+    after the contract stop re-arms the freeze. Feature/bug Tier 0/1 are
+    unchanged -- proposal.md stays a candidate of intake only."""
+    base = list(APPROVAL_ARTIFACTS.get(stage, []))
+    if stage == "contract" and proposal_owner_stage(slug) == "contract":
+        base = base + ["openspec/changes/<slug>/proposal.md"]
+    return base
+
+
 def approval_required(stage, slug):
     """Rel-paths (slug substituted) that MUST exist for `stage`'s approval to
     be confirmable for this slug's flow. Flow-aware: a feature intake needs
     proposal.md too; a bug intake needs only intake.json (proposal.md is a
     soft member -- bound only if present). A feature contract needs tasks.md;
-    a bug Tier 0/1 contract needs only contract.json (bug Tier 2 is T3's job).
-    Candidates in APPROVAL_ARTIFACTS that are NOT in this list are soft
+    a bug Tier 2 contract needs proposal.md + tasks.md (it authors the whole
+    openspec set here); a bug Tier 0/1 contract needs only contract.json.
+    Candidates in approval_candidates that are NOT in this list are soft
     members: bound only if present at confirm time, never required."""
     ttype, _tier = flow_profile(slug)
     if stage == "intake":
@@ -74,6 +101,9 @@ def approval_required(stage, slug):
     if stage == "contract":
         req = ["docs/development/<slug>/contract.json"]
         if ttype == "feature":
+            req.append("openspec/changes/<slug>/tasks.md")
+        elif ttype == "bug" and _tier == 2:
+            req.append("openspec/changes/<slug>/proposal.md")
             req.append("openspec/changes/<slug>/tasks.md")
         return [r.replace("<slug>", slug) for r in req]
     return []
@@ -257,7 +287,23 @@ def stage_entry_requires(st, slug):
 
 def target_stage(path, stages, slug=None):
     """First APPLICABLE stage whose writes-glob matches the path; None if
-    ungoverned. slug enables the per-flow `when` filter."""
+    ungoverned. slug enables the per-flow `when` filter.
+
+    Special-case: a bug Tier 2 OWNS proposal.md on the contract stage, not on
+    whichever stage's writes-glob happens to list it (see proposal_owner_stage).
+    Only that divergent case is overridden -- resolved by owner-stage id so its
+    entry_requires (approval:intake) gate the write. Feature / bug Tier 0/1
+    (owner == intake) fall through to the normal writes-glob resolution, which
+    already lands proposal.md on its natural owner and keeps synthetic stage
+    topologies (e.g. a dedicated plan stage) working unchanged."""
+    if slug is not None and _lib.matches_globs(
+            path, ["openspec/changes/*/proposal.md"]):
+        owner = proposal_owner_stage(slug)
+        if owner == "contract":
+            for st in stages:
+                if st.get("id") == owner and stage_applies(st, slug):
+                    return st
+            return None
     for st in stages:
         if slug is not None and not stage_applies(st, slug):
             continue

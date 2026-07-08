@@ -735,6 +735,167 @@ def main():
         finally:
             gverdict._stage.load_doc = orig_load_doc
 
+    # T7 (Task 3): bug Tier 2 authors proposal.md at the CONTRACT stage
+    # (flow-aware ownership). Three mechanisms must agree: routing
+    # (target_stage), approval binding (approval_candidates/required), and
+    # freeze (frozen_after by owner stage). Feature + bug Tier 0/1 unchanged.
+    stage_mod = load_gate("_stage")
+    confirm = load_hook("confirm")
+    gate = load_gate("gate_stage_order")
+
+    # Stages doc mirroring the real (Task 1) re-partition: intake owns
+    # proposal.md + specs/**, contract owns design.md + tasks.md, plus the
+    # frozen_after rules. The target_stage special-case resolves proposal.md
+    # to its owner stage by id regardless of which stage's writes list it.
+    STAGES_T3 = {
+        "version": 1,
+        "intake_required": STAGES_BUG["intake_required"],
+        "contract_required": ["scope_globs", "modules"],
+        "machine_owned": ["docs/development/*/verdict.json",
+                          "docs/development/*/repro.json"],
+        "bug_tier0_max_files": 5,
+        "frozen_after": [
+            {"glob": "docs/development/*/contract.json", "approval": "contract"},
+            {"glob": "openspec/changes/*/proposal.md", "approval": "intake"},
+            {"glob": "openspec/changes/*/design.md", "approval": "contract"},
+            {"glob": "openspec/changes/*/tasks.md", "approval": "contract"},
+        ],
+        "stages": [
+            {"id": "intake", "order": 0,
+             "writes": ["docs/development/*/intake.json",
+                        "openspec/changes/*/proposal.md",
+                        "openspec/changes/*/specs/**"],
+             "entry_requires": []},
+            {"id": "contract", "order": 1,
+             "writes": ["docs/development/*/contract.json",
+                        "openspec/changes/*/design.md",
+                        "openspec/changes/*/tasks.md"],
+             "entry_requires": [{"type": "intake_complete"},
+                                {"type": "approval", "stage": "intake"}]},
+            {"id": "delivery", "order": 4,
+             "writes": ["docs/development/*/pr-summary.md"],
+             "entry_requires": [{"type": "verdict_pass",
+                                 "artifact": "docs/development/<slug>/verdict.json"}]},
+        ],
+    }
+    TIER2 = json.dumps(dict(BUG_INTAKE_OK, behavior_change=True))
+    TIER0 = json.dumps(BUG_INTAKE_OK)
+    FEATURE = json.dumps({"task_type": "feature"})
+    CONTRACT_JSON = json.dumps({"scope_globs": ["src/main/java/cart/**"],
+                               "modules": ["cart"], "task_type": "bug", "tier": 2})
+
+    # T7a proposal_owner_stage: bug Tier 2 -> contract; feature / Tier 0/1 -> intake
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b0/intake.json": TIER0,
+        "docs/development/f0/intake.json": FEATURE})
+    with root_at(tmp):
+        check("owner_tier2_contract", stage_mod.proposal_owner_stage("b2") == "contract")
+        check("owner_tier0_intake", stage_mod.proposal_owner_stage("b0") == "intake")
+        check("owner_feature_intake", stage_mod.proposal_owner_stage("f0") == "intake")
+
+    # T7b tier2_proposal_routes_to_contract: write proposal.md is gated by the
+    # contract stage (needs approval:intake), NOT the entry-less intake stage.
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2})
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_proposal_block_before_intake",
+              out["decision"] == "block", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2},
+                    approvals=[("intake", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_proposal_allow_after_intake",
+              out["decision"] == "allow", out.get("reason", ""))
+
+    # T7c tier2_contract_binds_proposal: confirming contract for a bug Tier 2
+    # binds proposal.md (+ tasks.md) into the marker; editing proposal.md
+    # invalidates it. proposal.md is REQUIRED (missing -> confirm raises).
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON,
+        "openspec/changes/b2/proposal.md": "# Proposal\n",
+        "openspec/changes/b2/tasks.md": "# Tasks\n"})
+    with root_at(tmp):
+        check("tier2_candidates_include_proposal",
+              "openspec/changes/<slug>/proposal.md"
+              in stage_mod.approval_candidates("contract", "b2"))
+        check("tier2_required_proposal_tasks",
+              stage_mod.approval_required("contract", "b2") ==
+              ["docs/development/b2/contract.json",
+               "openspec/changes/b2/proposal.md",
+               "openspec/changes/b2/tasks.md"])
+        made = confirm.write_approval("contract", "b2", via="test")
+        check("tier2_contract_confirm_ok", len(made) == 1, made)
+        marker = json.load(open(os.path.join(
+            tmp, ".gigacode", "approvals", "b2", "contract.ok")))
+        check("tier2_proposal_in_map",
+              "openspec/changes/b2/proposal.md" in marker.get("sha256_map", {}),
+              marker)
+        check("tier2_contract_marker_valid", stage_mod.marker_valid("b2", "contract"))
+        with open(os.path.join(tmp, "openspec", "changes", "b2", "proposal.md"),
+                  "w", encoding="utf-8", newline="") as h:
+            h.write("# Proposal edited\n")
+        check("tier2_proposal_edit_invalidates",
+              stage_mod.marker_valid("b2", "contract") is False)
+    # proposal.md REQUIRED: missing -> ValueError
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON,
+        "openspec/changes/b2/tasks.md": "# Tasks\n"})
+    with root_at(tmp):
+        try:
+            confirm.write_approval("contract", "b2", via="test")
+            check("tier2_proposal_required", False, "no ValueError")
+        except ValueError:
+            check("tier2_proposal_required", True)
+
+    # T7d tier2_proposal_frozen_after_contract_not_intake: approval:intake alone
+    # does NOT freeze proposal.md (contrast feature); approval:contract does.
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2},
+                    approvals=[("intake", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_not_frozen_after_intake",
+              out["decision"] == "allow", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON},
+        approvals=[("intake", "b2"), ("contract", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_frozen_after_contract",
+              out["decision"] == "block"
+              and "approval:contract" in out.get("reason", ""), out.get("reason", ""))
+
+    # T7e feature_proposal_unchanged (regression lock): proposal on intake,
+    # writable with no approval, frozen after approval:intake.
+    tmp = make_root(STAGES_T3, files={"docs/development/f0/intake.json": FEATURE})
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/f0/proposal.md"))
+        check("feature_proposal_allow_no_approval",
+              out["decision"] == "allow", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/f0/intake.json": FEATURE,
+        "openspec/changes/f0/proposal.md": "# P\n"},
+        approvals=[("intake", "f0")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/f0/proposal.md"))
+        check("feature_proposal_frozen_after_intake",
+              out["decision"] == "block"
+              and "approval:intake" in out.get("reason", ""), out.get("reason", ""))
+
+    # T7f tier01_unchanged (regression lock): bug Tier 0/1 contract binds only
+    # contract.json (proposal.md NOT a candidate, NOT required).
+    tmp = make_root(STAGES_T3, files={"docs/development/b0/intake.json": TIER0})
+    with root_at(tmp):
+        check("tier0_candidates_no_proposal",
+              "openspec/changes/<slug>/proposal.md"
+              not in stage_mod.approval_candidates("contract", "b0"))
+        check("tier0_required_contract_only",
+              stage_mod.approval_required("contract", "b0") ==
+              ["docs/development/b0/contract.json"])
+
     print(f"\nAll {PASSED} bug flow checks passed")
 
 

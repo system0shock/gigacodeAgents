@@ -224,6 +224,14 @@ def run(event):
         if glob and _lib.matches_globs(path, [glob]):
             fslug = _stage.slug_from_path(path)
             appr = rule.get("approval", "")
+            # proposal.md ownership is flow-aware (bug Tier 2 authors it on
+            # contract): freeze after the OWNER stage's approval so the freeze,
+            # the routing (target_stage) and the binding (approval_candidates)
+            # all key off the same stop. Feature/bug Tier 0/1 -> intake (the
+            # static rule's value); bug Tier 2 -> contract.
+            if fslug and _lib.matches_globs(
+                    path, ["openspec/changes/*/proposal.md"]):
+                appr = _stage.proposal_owner_stage(fslug)
             if fslug and _stage.marker_valid(fslug, appr):
                 return {"decision": "block", "reason": (
                     "'%s' заморожен: действует подтверждение approval:%s, "
