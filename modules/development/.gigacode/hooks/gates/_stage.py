@@ -325,6 +325,20 @@ def artifact_path(rel, slug):
     return os.path.join(_lib.root(), *rel.split("/"))
 
 
+def _md_section_nonempty(text, header):
+    """True if `text` has a markdown section `## <header>` with non-empty
+    content before the next `## ` heading (or EOF). Pure string/regex — no
+    subprocess/git (B1: this feeds predicate_holds, called from read-only
+    projection/observer paths too)."""
+    m = re.search(r"(?m)^##\s+" + re.escape(header) + r"\s*$", text)
+    if not m:
+        return False
+    rest = text[m.end():]
+    nxt = re.search(r"(?m)^##\s+", rest)
+    body = rest[:nxt.start()] if nxt else rest
+    return bool(body.strip())
+
+
 def predicate_holds(pred, slug, cfg):
     """Return (ok, label). Unknown type raises -> caller fails closed.
 
@@ -403,6 +417,29 @@ def predicate_holds(pred, slug, cfg):
                                "исключение (%s), подтверждаемое человеком"
                                % (data.get("repro_status"),
                                   "|".join(BUG_ENUMS["exception"])))
+        if ttype == "feature":
+            # Med-3 fix: Task 1 emptied intake_required.feature (the prose
+            # moved into proposal.md), but nothing then validated that
+            # prose — an empty proposal.md silently passed intake. Restore
+            # the understanding checkpoint as a machine check: proposal.md
+            # must exist with non-empty ## Why / ## What Changes (the
+            # task's restated understanding + scope), per rules/openspec.md.
+            prop_path = artifact_path(
+                "openspec/changes/<slug>/proposal.md", slug)
+            try:
+                with open(prop_path, "r", encoding="utf-8") as handle:
+                    prop_text = handle.read()
+            except OSError:
+                return False, ("openspec/changes/%s/proposal.md отсутствует — "
+                               "опиши задачу (## Why / ## What Changes) до "
+                               "перехода к contract" % slug)
+            missing_sections = [s for s in ("Why", "What Changes")
+                                if not _md_section_nonempty(prop_text, s)]
+            if missing_sections:
+                return False, (
+                    "proposal.md: заполни непустые секции " +
+                    ", ".join("## " + s for s in missing_sections) +
+                    " — это understanding-чекпоинт (рестейт задачи до плана)")
         return True, "intake_complete"
     if ptype == "contract_complete":
         # WI-7/ADR-2: the scope freeze must be substantive before plan. Absent/

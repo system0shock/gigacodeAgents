@@ -196,6 +196,19 @@ def _intake_file(slug, obj):
     return {"docs/development/%s/intake.json" % slug: json.dumps(obj)}
 
 
+# Med-3 regression fix: intake_required.feature = [] (Task 1) moved the
+# understanding checkpoint's prose into proposal.md, but nothing validated
+# that prose -- an empty proposal.md passed intake unchecked. proposal.md
+# with substantive ## Why / ## What Changes sections, for fixtures that
+# need intake_complete to hold for a feature slug.
+PROPOSAL_OK = ("# Proposal\n\n## Why\nFraud slips through on checkout.\n\n"
+               "## What Changes\nBlock the card before capture.\n")
+
+
+def _proposal_file(slug, text):
+    return {"openspec/changes/%s/proposal.md" % slug: text}
+
+
 # WI-7/ADR-2: contract_complete predicate + plan<-contract re-enable.
 CONTRACT_STAGES = {
     "version": 1,
@@ -263,10 +276,12 @@ def test_intake_complete():
     g = load_gate("gate_stage_order")
     contract = "docs/development/card/contract.json"
 
-    # complete feature intake + approval -> allow
+    # complete feature intake + approval -> allow (proposal.md substance
+    # required alongside intake.json's required fields, see Med-3 checks below)
     check("intake_feature_complete_allow",
           decide(g, contract, stages_obj=INTAKE_STAGES,
-                 files=_intake_file("card", FULL_FEATURE),
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK)),
                  approvals=[("intake", "card")]) == "allow")
 
     # complete bug intake + approval -> allow
@@ -316,7 +331,42 @@ def test_intake_complete():
     # a complete intake does not let the agent skip the human understanding ack
     check("intake_complete_no_approval_block",
           decide(g, contract, stages_obj=INTAKE_STAGES,
-                 files=_intake_file("card", FULL_FEATURE)) == "block")
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK))) == "block")
+
+    # Med-3: feature intake.json fields complete, but proposal.md exists with
+    # only a heading -- empty Why/What Changes -> block, reason names both
+    empty_proposal = "# Proposal\n\n## Why\n\n## What Changes\n"
+    res = decide_full(g, contract, stages_obj=INTAKE_STAGES,
+                      files=dict(_intake_file("card", FULL_FEATURE),
+                                 **_proposal_file("card", empty_proposal)),
+                      approvals=[("intake", "card")])
+    check("intake_complete_feature_requires_proposal_substance",
+          res["decision"] == "block", res)
+    check("intake_complete_feature_requires_proposal_substance_named",
+          "Why" in res.get("reason", "") and "What Changes" in res.get("reason", ""),
+          res)
+
+    # Med-3: proposal.md with real Why/What Changes content -> allow
+    check("intake_complete_feature_ok_with_substance",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK)),
+                 approvals=[("intake", "card")]) == "allow")
+
+    # Med-3: proposal.md absent entirely for a feature slug -> block
+    check("intake_complete_feature_no_proposal_fails",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=_intake_file("card", FULL_FEATURE),
+                 approvals=[("intake", "card")]) == "block")
+
+    # Med-3 regression lock: bug has no proposal.md at all -- intake_complete
+    # must stay True for bug (its intake_required is triage fields, not prose;
+    # the substance check is feature-only, this branch is NOT touched)
+    check("intake_complete_bug_unchanged",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=_intake_file("card", FULL_BUG),
+                 approvals=[("intake", "card")]) == "allow")
 
 
 def test_frozen_after():
@@ -504,10 +554,12 @@ def test_openspec_repartition():
           decide(g, design, stages_obj=live,
                  files=_intake_file("card", {"task_type": "feature"})) == "block")
 
-    # design.md WITH approval:intake (intake.json filled + approved) -> allow
+    # design.md WITH approval:intake (intake.json filled + approved, proposal.md
+    # with substance so intake_complete holds for a feature slug) -> allow
     check("design_with_intake_approval_allow",
           decide(g, design, stages_obj=live,
-                 files=_intake_file("card", {"task_type": "feature"}),
+                 files=dict(_intake_file("card", {"task_type": "feature"}),
+                            **_proposal_file("card", PROPOSAL_OK)),
                  approvals=[("intake", "card")]) == "allow")
 
     # proposal.md (now owned by intake, entry_requires: []) -> allow, no
@@ -803,6 +855,7 @@ def test_stop_invariant():
     _stop_tasks = "# Tasks\n\n- [ ] Implement\n- [ ] Test\n"
     check("stop_delivery_in_order_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
+                             "openspec/changes/card/proposal.md": PROPOSAL_OK,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
                              "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": _stop_code,
@@ -821,6 +874,7 @@ def test_stop_invariant():
     # this case is about.
     check("stop_source_in_scope_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
+                             "openspec/changes/card/proposal.md": PROPOSAL_OK,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
                              "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": "class X"},
@@ -845,6 +899,7 @@ def test_stop_invariant():
 # tasks.md file_exists check.
 _APPLY_READY_FEAT_FILES = {
     "docs/development/card/intake.json": _STOP_FEAT,
+    "openspec/changes/card/proposal.md": PROPOSAL_OK,
     "docs/development/card/contract.json": _STOP_CONTRACT,
 }
 # Bug Tier 0/1 has no openspec change at all (it is gated by red-fact, see
@@ -963,6 +1018,7 @@ def test_apply_ready_state_all_done_allow():
 # observer can show "plan ready for implement" right after contract confirm.
 _AR_FILES = {
     "docs/development/card/intake.json": _STOP_FEAT,
+    "openspec/changes/card/proposal.md": PROPOSAL_OK,
     "docs/development/card/contract.json": _STOP_CONTRACT,
     "openspec/changes/card/tasks.md": "# Tasks\n\n- [ ] Implement\n",
 }
@@ -1235,9 +1291,11 @@ def test_tasks_presence_only():
     # still owns tasks.md) gated only by approval:intake + intake_complete
     # (both hold), and tasks.md is no longer in frozen_after -> allow. And
     # actually editing it on disk leaves approval:contract valid (unbound).
+    # proposal.md carries real Why/What Changes so intake_complete's Med-3
+    # substance check holds too.
     tmp = make_root(stages_obj=live, files={
         "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
-        "openspec/changes/card/proposal.md": "# Proposal\n",
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
         "docs/development/card/contract.json":
             '{"scope_globs": ["src/**"], "modules": ["m"]}',
         "openspec/changes/card/design.md": "# Design\n",
