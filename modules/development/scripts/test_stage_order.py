@@ -739,6 +739,29 @@ def _git_fixture(files=None, approvals=None):
     return tmp
 
 
+def _stop_and_read_ar(gate, slug, files=None, approvals=None, openspec_missing=True):
+    """Run a Stop event over a _git_fixture tree and read back the
+    materialized docs/development/<slug>/apply-ready.json (Task 5), if any.
+    openspec_missing redirects OPENSPEC_BIN to a nonexistent binary so
+    _apply_ready falls back to the deterministic plain tasks.md check (same
+    trick as test_apply_ready) -- no dependency on a real openspec install."""
+    tmp = _git_fixture(files=files, approvals=approvals)
+    if openspec_missing:
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+    try:
+        with root_at(tmp):
+            out = gate.run({"hook_event_name": "Stop"})
+            ar_path = os.path.join(tmp, "docs", "development", slug, "apply-ready.json")
+            data = None
+            if os.path.isfile(ar_path):
+                with open(ar_path, "r", encoding="utf-8") as h:
+                    data = json.load(h)
+            return out, data
+    finally:
+        if openspec_missing:
+            os.environ.pop("OPENSPEC_BIN", None)
+
+
 def test_stop_invariant():
     g = load_gate("gate_stage_order")
 
@@ -926,6 +949,74 @@ def test_apply_ready_state_all_done_allow():
         g._lib.changed_code_files = orig_changed
         g._stage.active_slugs = orig_active
         g.gate_spec_structure.openspec_instructions = orig_instructions
+
+
+# Task 5: Stop materializes docs/development/<slug>/apply-ready.json (a
+# machine-owned read-model artifact, same pattern as verdict.json) so the web
+# observer/projection can show apply-ready status without a subprocess (B1).
+# Production code need not have changed -- an openspec-flow slug with an
+# approved contract is materialized as soon as that approval exists, so the
+# observer can show "plan ready for implement" right after contract confirm.
+_AR_FILES = {
+    "docs/development/card/intake.json": _STOP_FEAT,
+    "docs/development/card/contract.json": _STOP_CONTRACT,
+    "openspec/changes/card/tasks.md": "# Tasks\n\n- [ ] Implement\n",
+}
+_AR_APPROVALS = [("intake", "card"), ("contract", "card")]
+
+
+def test_apply_ready_materialized_on_stop():
+    g = load_gate("gate_stage_order")
+    out, data = _stop_and_read_ar(g, "card", files=_AR_FILES, approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_allow", out["decision"] == "allow", out)
+    check("apply_ready_materialize_present", data is not None, data)
+    check("apply_ready_materialize_ready", data and data.get("state") == "ready", data)
+    tasks_sha = hashlib.sha256(
+        _AR_FILES["openspec/changes/card/tasks.md"].encode("utf-8")).hexdigest()
+    check("apply_ready_materialize_tree",
+          data and data.get("tree") == {"openspec/changes/card/tasks.md": tasks_sha},
+          data)
+
+
+def test_apply_ready_materialized_blocked():
+    g = load_gate("gate_stage_order")
+    files_no_tasks = {k: v for k, v in _AR_FILES.items()
+                      if k != "openspec/changes/card/tasks.md"}
+    out, data = _stop_and_read_ar(g, "card", files=files_no_tasks,
+                                  approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_blocked_state",
+          data and data.get("state") == "blocked", data)
+    check("apply_ready_materialize_blocked_empty_tree",
+          data and data.get("tree") == {}, data)
+
+
+def test_apply_ready_agent_write_blocked():
+    g = load_gate("gate_stage_order")
+    mo = {"version": 1,
+          "machine_owned": ["docs/development/*/apply-ready.json"],
+          "stages": [{"id": "delivery", "order": 0,
+                      "writes": ["docs/development/*/pr-summary.md"],
+                      "entry_requires": []}]}
+    check("apply_ready_agent_write_blocked",
+          decide(g, "docs/development/card/apply-ready.json", stages_obj=mo) == "block")
+
+
+def test_apply_ready_materialized_even_when_stop_blocks():
+    g = load_gate("gate_stage_order")
+    files_premature = dict(_AR_FILES,
+                           **{"docs/development/card/pr-summary.md": "done"})
+    out, data = _stop_and_read_ar(g, "card", files=files_premature,
+                                  approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_stop_blocks", out["decision"] == "block", out)
+    check("apply_ready_materialize_survives_block",
+          data and data.get("state") == "ready", data)
+
+
+def test_no_materialize_without_contract_approval():
+    g = load_gate("gate_stage_order")
+    out, data = _stop_and_read_ar(g, "card", files=_AR_FILES,
+                                  approvals=[("intake", "card")])
+    check("no_materialize_without_contract_approval", data is None, data)
 
 
 def test_marker_hash_binding():
@@ -1129,6 +1220,11 @@ def main():
     test_stop_invariant()
     test_apply_ready()
     test_apply_ready_state_all_done_allow()
+    test_apply_ready_materialized_on_stop()
+    test_apply_ready_materialized_blocked()
+    test_apply_ready_agent_write_blocked()
+    test_apply_ready_materialized_even_when_stop_blocks()
+    test_no_materialize_without_contract_approval()
     test_openspec_repartition()
     test_live_stages_repartition()
     test_confirm_is_agent_blocked()
