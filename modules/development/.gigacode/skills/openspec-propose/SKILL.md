@@ -1,20 +1,25 @@
 ---
 name: openspec-propose
-description: Propose a new change with all artifacts generated in one step. Use when the user wants to quickly describe what they want to build and get a complete proposal with design, specs, and tasks ready for implementation.
+description: Propose a new change with OpenSpec artifacts authored in two phases across this repo's dev-flow stops. Use when the user wants to describe what they want to build and get a proposal (intake) or a design+tasks plan (contract) for implementation.
 license: MIT
 compatibility: Requires openspec CLI.
 metadata:
   author: openspec
-  version: "1.0"
+  version: "2.0"
   generatedBy: "1.4.1"
 ---
 
-Propose a new change - create the change and generate all artifacts in one step.
+Propose a new change - author its OpenSpec artifacts in two phases, one per
+dev-flow stage:
 
-I'll create a change with artifacts:
-- proposal.md (what & why)
-- design.md (how)
-- tasks.md (implementation steps)
+- **Intake phase** (before `confirm.py intake <slug>`): `proposal.md` +
+  spec deltas (`specs/<capability>/spec.md`). STOP after these.
+- **Contract phase** (after intake is approved): `design.md`
+  (+ `## Test approach`) + `tasks.md`. STOP after these.
+
+Never write both phases' artifacts in one turn, and never write implementation
+code from this skill - the `implement` stage is gated on the contract
+approval, not on this skill.
 
 When ready to implement, run /opsx:apply
 
@@ -28,8 +33,28 @@ When ready to implement, run /opsx:apply
 
    If `docs/development/<slug>/intake.json` exists for the current task, the
    change name MUST be that task slug — the stage gates key approvals and the
-   verdict to it; a different name leaves the plan stage blocked. Only when no
-   dev-flow task is active, derive a kebab-case name from the description.
+   verdict to it; a different name leaves the current stage blocked. Only when
+   no dev-flow task is active, derive a kebab-case name from the description.
+
+0.5. **Determine which phase you're in**
+
+   - No `docs/development/<slug>/contract.json` yet (the injected СТЕЕР says
+     you're on stage `intake`) → you're in **Phase A (intake)**.
+   - `docs/development/<slug>/contract.json` exists / intake is approved (the
+     СТЕЕР says stage `contract`) → you're in **Phase B (contract)**.
+   - Still unsure? Run `openspec status --change "<name>" --json` and check
+     whether `proposal` is `done`. If it isn't, you're in Phase A —
+     regardless of what `design`/`tasks` report (see the warning below).
+
+   **Important**: `openspec status`'s `ready`/`blocked` flags follow
+   OpenSpec's own artifact dependency graph, not this repo's stage approvals.
+   `design.md` can show `status: "ready"` immediately after `proposal.md` is
+   written, well before a human has run `confirm.py intake`. The stage gate
+   (not the dependency graph) decides whether you're allowed to write it, and
+   it will reject the write until intake is approved. When the two disagree,
+   trust the stage.
+
+**Phase A — intake: proposal.md + specs**
 
 1. **If no clear input provided, ask what they want to build**
 
@@ -44,61 +69,98 @@ When ready to implement, run /opsx:apply
    ```bash
    openspec new change "<name>"
    ```
-   This creates a scaffolded change in the planning home resolved by the CLI with `.openspec.yaml`.
+   This creates a scaffolded change in the planning home resolved by the CLI
+   with `.openspec.yaml`. If the change already exists (you're re-entering
+   this phase, e.g. after clarifying scope), skip creation and continue with
+   the existing change — do not create a duplicate.
 
-3. **Get the artifact build order**
+3. **Write `proposal.md`**
    ```bash
-   openspec status --change "<name>" --json
+   openspec instructions proposal --change "<name>" --json
    ```
-   Parse the JSON to get:
-   - `applyRequires`: array of artifact IDs needed before implementation (e.g., `["tasks"]`)
-   - `artifacts`: list of all artifacts with their status and dependencies
-   - `planningHome`, `changeRoot`, `artifactPaths`, and `actionContext`: path and scope context. Use these instead of assuming repo-local paths.
+   Use its `template` (Why / What Changes / Capabilities / Impact) and
+   `instruction` to fill in `resolvedOutputPath`. The Capabilities section is
+   the contract with the next step — every capability listed there needs a
+   matching spec file.
 
-4. **Create artifacts in sequence until apply-ready**
-
-   Use the **TodoWrite tool** to track progress through the artifacts.
-
-   Loop through artifacts in dependency order (artifacts with no pending dependencies first):
-
-   a. **For each artifact that is `ready` (dependencies satisfied)**:
-      - Get instructions:
-        ```bash
-        openspec instructions <artifact-id> --change "<name>" --json
-        ```
-      - The instructions JSON includes:
-        - `context`: Project background (constraints for you - do NOT include in output)
-        - `rules`: Artifact-specific rules (constraints for you - do NOT include in output)
-        - `template`: The structure to use for your output file
-        - `instruction`: Schema-specific guidance for this artifact type
-        - `resolvedOutputPath`: Resolved path or pattern to write the artifact
-        - `dependencies`: Completed artifacts to read for context
-      - Read any completed dependency files for context
-      - Create the artifact file using `template` as the structure and write it to `resolvedOutputPath`
-      - Apply `context` and `rules` as constraints - but do NOT copy them into the file
-      - Show brief progress: "Created <artifact-id>"
-
-   b. **Continue until all `applyRequires` artifacts are complete**
-      - After creating each artifact, re-run `openspec status --change "<name>" --json`
-      - Check if every artifact ID in `applyRequires` has `status: "done"` in the artifacts array
-      - Stop when all `applyRequires` artifacts are done
-
-   c. **If an artifact requires user input** (unclear context):
-      - Use **AskUserQuestion tool** to clarify
-      - Then continue with creation
-
-5. **Show final status**
+4. **Write the spec delta(s)**
    ```bash
-   openspec status --change "<name>"
+   openspec instructions specs --change "<name>" --json
+   ```
+   For every capability named in `proposal.md`'s Capabilities section, write
+   `specs/<capability>/spec.md` with `## ADDED/MODIFIED/REMOVED Requirements`
+   sections. Every requirement needs at least one `#### Scenario` (exactly 4
+   hashtags — 3 hashtags or a bullet fails silently).
+
+5. **Validate**
+   ```bash
+   openspec validate "<name>" --strict
+   ```
+   Expect this to PASS with only `proposal.md` + spec deltas written —
+   `design.md`/`tasks.md` are still missing and that's expected at this phase.
+
+6. **STOP.** Do NOT write `design.md` or `tasks.md` in this turn, even if
+   `openspec status` marks them `ready` (see the warning in step 0.5). End
+   your turn; a human confirms with:
+   ```bash
+   python .gigacode/hooks/confirm.py intake <slug>
+   ```
+
+**Phase B — contract: design.md + tasks.md**
+
+1. Re-derive `<name>` exactly as in step 0 — it must be the same change
+   created in Phase A.
+
+2. **Test-needs fan-out.** Before writing anything, dispatch subagents to
+   scope the change: not only "which modules/files does this touch"
+   (repo-context, as usual), but ALSO one subagent whose only job is —
+   *which existing or new tests cover this change's acceptance criteria, and
+   what stubs/fixtures/mocks do those tests need before they can even run?*
+   Fold its findings into the two artifacts below.
+
+3. **Write `design.md`**
+   ```bash
+   openspec instructions design --change "<name>" --json
+   ```
+   Use its `template` (Context / Goals-NonGoals / Decisions / Risks &
+   Trade-offs), plus an added `## Test approach` section summarizing the
+   fan-out from step 2: which tests exercise the acceptance criteria, and
+   which stubs/fixtures/mocks are currently missing.
+
+4. **Write `tasks.md`**
+   ```bash
+   openspec instructions tasks --change "<name>" --json
+   ```
+   Numbered task groups, `- [ ]` checkboxes (required — the apply phase
+   parses this format to track progress). Include explicit checkbox items
+   for creating any stub/fixture/mock the fan-out flagged as missing, ordered
+   before the tasks/tests that depend on them.
+
+5. **Validate**
+   ```bash
+   openspec validate "<name>" --strict
+   ```
+   `proposal`, `specs`, `design`, and `tasks` should all be `done` now and
+   `applyRequires` satisfied.
+
+6. **STOP.** Do NOT start writing implementation code in this turn — that's
+   the `implement` stage, gated on contract approval, not part of this skill.
+   End your turn; a human confirms with:
+   ```bash
+   python .gigacode/hooks/confirm.py contract <slug>
    ```
 
 **Output**
 
-After completing all artifacts, summarize:
+After Phase A, summarize:
 - Change name and location
-- List of artifacts created with brief descriptions
-- What's ready: "All artifacts created! Ready for implementation."
-- Prompt: "Run `/opsx:apply` or ask me to implement to start working on the tasks."
+- `proposal.md` + spec delta(s) created (list capabilities)
+- "Intake artifacts ready — waiting on `confirm.py intake <slug>`."
+
+After Phase B, summarize:
+- `design.md` (note the Test approach findings) + `tasks.md` created
+- "Contract artifacts ready — waiting on `confirm.py contract <slug>`."
+- Once confirmed: "Run `/opsx:apply` or ask me to implement to start working on the tasks."
 
 **Artifact Creation Guidelines**
 
@@ -111,8 +173,10 @@ After completing all artifacts, summarize:
   - These guide what you write, but should never appear in the output
 
 **Guardrails**
-- Create ALL artifacts needed for implementation (as defined by schema's `apply.requires`)
+- Only write the artifacts owned by your current phase (Phase A: proposal +
+  specs; Phase B: design + tasks) — never both phases in one turn
 - Always read dependency artifacts before creating a new one
 - If context is critically unclear, ask the user - but prefer making reasonable decisions to keep momentum
-- If a change with that name already exists, ask if user wants to continue it or create a new one
+- If a change with that name already exists when starting Phase A, that usually means you're resuming it - continue, don't recreate
 - Verify each artifact file exists after writing before proceeding to next
+- Never write `docs/development/<slug>/contract.json` or start implementation from this skill - those belong to the flow, not this skill
