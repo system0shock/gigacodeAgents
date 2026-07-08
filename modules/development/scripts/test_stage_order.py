@@ -46,6 +46,31 @@ def check(name, condition, detail=""):
     print(f"ok: {name}")
 
 
+# Task 2: mirrors _stage.APPROVAL_ARTIFACTS -- the candidate paths a stage's
+# approval marker MAY bind to. Fixture helpers hash whichever of these exist
+# on disk at fixture-build time into a sha256_map, matching write_approval's
+# real behavior (a candidate is bound iff present; not every candidate is
+# required -- see _stage.approval_required for the flow-aware subset).
+_APPROVAL_CANDIDATES = {
+    "intake": ["docs/development/%s/intake.json",
+               "openspec/changes/%s/proposal.md"],
+    "contract": ["docs/development/%s/contract.json",
+                 "openspec/changes/%s/design.md",
+                 "openspec/changes/%s/tasks.md"],
+}
+
+
+def _sha256_map(tmp, stage, slug):
+    out = {}
+    for tmpl in _APPROVAL_CANDIDATES.get(stage, []):
+        rel = tmpl % slug
+        src = os.path.join(tmp, *rel.split("/"))
+        if os.path.isfile(src):
+            with open(src, "rb") as h:
+                out[rel] = hashlib.sha256(h.read()).hexdigest()
+    return out
+
+
 # Full predicate matrix — exercises every entry_requires type. The LIVE
 # stages.json defers plan->contract (WI-7); this fixture keeps it so the
 # predicate engine is proven end-to-end regardless of the shipped config.
@@ -101,13 +126,8 @@ def make_root(stages_obj, files=None, approvals=None):
         os.makedirs(adir, exist_ok=True)
         payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
                    "by": "test", "via": "cli"}
-        bound = {"intake": "docs/development/%s/intake.json" % slug,
-                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage, slug)
         with open(os.path.join(adir, stage + ".ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     return tmp
@@ -710,13 +730,8 @@ def _git_fixture(files=None, approvals=None):
         os.makedirs(ad, exist_ok=True)
         payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
                    "by": "test", "via": "cli"}
-        bound = {"intake": "docs/development/%s/intake.json" % slug,
-                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage, slug)
         with open(os.path.join(ad, stage + ".ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     subprocess.run(["git", "init", "-q"], cwd=tmp,
@@ -783,20 +798,26 @@ def test_stop_invariant():
 
 
 def test_marker_hash_binding():
-    """P2.1: маркер валиден только пока sha256 совпадает с текущим артефактом."""
+    """P2.1: маркер валиден только пока sha256 (теперь sha256_map, Task 2)
+    совпадает с текущим артефактом. task_type НЕ 'feature', чтобы
+    approval_required("intake", ...) не требовал proposal.md -- этот тест
+    про базовый hash-binding одного bound-артефакта, не про flow-aware набор
+    (см. test_marker_list_binding для списков)."""
     st = load_gate("_stage")
     confirm = load_hook("confirm")
-    intake = '{"task_type": "feature", "scope_intent": "x"}'
+    intake = '{"scope_intent": "x"}'
     tmp = make_root(stages_obj=FULL_STAGES,
                     files={"docs/development/card/intake.json": intake})
     try:
         with root_at(tmp):
-            # write_approval добавляет sha256 текущего файла
+            # write_approval добавляет sha256_map текущего файла
             rel = confirm.write_approval("intake", "card")[0]
             with open(os.path.join(tmp, rel), encoding="utf-8") as h:
                 data = json.load(h)
             expect = hashlib.sha256(intake.encode("utf-8")).hexdigest()
-            check("wa_sha256_written", data.get("sha256") == expect, data)
+            check("wa_sha256_written",
+                  data.get("sha256_map") ==
+                  {"docs/development/card/intake.json": expect}, data)
             check("mv_fresh_valid", st.marker_valid("card", "intake") is True)
             # файл изменился -> маркер невалиден (slug-reuse закрыт)
             p = os.path.join(tmp, "docs", "development", "card", "intake.json")
@@ -887,6 +908,87 @@ def test_marker_legacy_and_missing_artifact():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_marker_list_binding():
+    """Task 2: approval markers bind to a LIST of candidate artifacts
+    (_stage.APPROVAL_ARTIFACTS), not a single path. Editing ANY bound member
+    re-arms the checkpoint; a present-but-not-required candidate (soft
+    member, e.g. design.md on contract) does not need to exist to confirm,
+    and appearing later does not retroactively bind it."""
+    st = load_gate("_stage")
+    confirm = load_hook("confirm")
+
+    # marker_over_list: contract.json + tasks.md present (feature flow) ->
+    # confirm binds both; editing either invalidates the marker.
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            rel = confirm.write_approval("contract", "card")[0]
+            with open(os.path.join(tmp, rel), encoding="utf-8") as h:
+                data = json.load(h)
+            check("marker_over_list_two_entries",
+                  set(data.get("sha256_map", {})) ==
+                  {"docs/development/card/contract.json",
+                   "openspec/changes/card/tasks.md"}, data)
+            check("marker_over_list_valid",
+                  st.marker_valid("card", "contract") is True)
+            with open(os.path.join(tmp, "openspec", "changes", "card", "tasks.md"),
+                      "w", encoding="utf-8") as h:
+                h.write("# Tasks\nedited\n")
+            check("marker_over_list_edit_invalidates",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # design_soft_member: contract.json + tasks.md present, design.md absent
+    # at confirm time -> confirm does not raise, marker valid. Creating
+    # design.md afterwards does NOT retroactively invalidate the marker (it
+    # was never bound); editing contract.json (a bound member) does.
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            confirm.write_approval("contract", "card")
+            check("design_soft_member_confirm_ok",
+                  st.marker_valid("card", "contract") is True)
+            design_path = os.path.join(tmp, "openspec", "changes", "card", "design.md")
+            with open(design_path, "w", encoding="utf-8") as h:
+                h.write("# Design\n")
+            check("design_soft_member_still_valid_after_create",
+                  st.marker_valid("card", "contract") is True)
+            contract_path = os.path.join(tmp, "docs", "development", "card", "contract.json")
+            with open(contract_path, "w", encoding="utf-8") as h:
+                h.write('{"scope_globs": ["src/**"], "modules": ["m"], "x": 1}')
+            check("design_soft_member_bound_edit_invalidates",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # old_single_sha_marker_invalid: a pre-list marker carrying a singular
+    # `sha256` field (no sha256_map) is invalid -> one-time forced re-confirm.
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}'})
+    try:
+        with root_at(tmp):
+            cpath = os.path.join(tmp, "docs", "development", "card", "contract.json")
+            with open(cpath, "rb") as h:
+                digest = hashlib.sha256(h.read()).hexdigest()
+            adir = os.path.join(tmp, ".gigacode", "approvals", "card")
+            os.makedirs(adir, exist_ok=True)
+            with open(os.path.join(adir, "contract.ok"), "w", encoding="utf-8") as h:
+                json.dump({"stage": "contract", "slug": "card",
+                           "via": "cli", "sha256": digest}, h)
+            check("old_single_sha_marker_invalid",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_matrix()
     test_intake_complete()
@@ -901,6 +1003,7 @@ def main():
     test_write_approval_api()
     test_marker_hash_binding()
     test_marker_legacy_and_missing_artifact()
+    test_marker_list_binding()
     test_verdict_freshness()
     test_verdict_legacy_no_tree()
     print(f"\nAll {PASSED} stage_order checks passed")

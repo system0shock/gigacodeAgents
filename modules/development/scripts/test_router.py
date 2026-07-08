@@ -814,9 +814,9 @@ def main():
 
     # 26. P2.4a: an `ask` from gate_scope_guard increments overshoot:<session> in
     # router-state (so gate_verdict can read a number instead of re-scanning the
-    # journal). Fixture: an active APPROVED contract (uncommitted, valid sha256
-    # marker per Task 2/3's pattern) whose scope_globs do NOT cover the edited
-    # path -> gate_scope_guard asks.
+    # journal). Fixture: an active APPROVED contract (uncommitted, valid
+    # sha256_map marker per Task 2's list-binding) whose scope_globs do NOT
+    # cover the edited path -> gate_scope_guard asks.
     tmp, tmp_router, tmp_config = temp_hooks_copy()
     with open(tmp_config, "w", encoding="utf-8") as handle:
         json.dump({"version": 1, "stop_block_budget": 2, "routes": [
@@ -835,9 +835,12 @@ def main():
     os.makedirs(adir)
     with open(cpath, "rb") as handle:
         digest = hashlib.sha256(handle.read()).hexdigest()
+    # Task 2: markers bind a sha256_map of bound candidates, not a single
+    # `sha256` field -- this fixture only ever creates contract.json.
     with open(os.path.join(adir, "contract.ok"), "w", encoding="utf-8") as handle:
         json.dump({"stage": "contract", "slug": "card", "via": "cli",
-                   "sha256": digest}, handle)
+                   "sha256_map": {"docs/development/card/contract.json": digest}},
+                  handle)
     subprocess.run(["git", "init", "-q"], cwd=scope_fix,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     payload = {"tool_name": "Edit", "session_id": "t-osh",

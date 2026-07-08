@@ -29,27 +29,62 @@ def approvals_dir():
     return os.path.join(_lib.root(), ".gigacode", "approvals")
 
 
-# P2.1: stages whose approval marker is BOUND to an artifact's content. A bound
-# marker carries sha256 of the artifact at confirm time; it stays valid only
-# while the artifact is byte-identical. Editing the artifact (or reusing the
-# slug for a new task) invalidates the marker -> the checkpoint re-arms.
+# P2.1/Task 2: stages whose approval marker is BOUND to a LIST of candidate
+# artifacts. A bound marker carries a sha256_map of whichever candidates were
+# present at confirm time; it stays valid only while every mapped artifact is
+# byte-identical. Editing any bound artifact (or reusing the slug for a new
+# task) invalidates the marker -> the checkpoint re-arms. Not every candidate
+# is REQUIRED at confirm time (see approval_required) -- e.g. design.md may
+# not exist yet when contract is confirmed; it simply isn't bound until it is.
 APPROVAL_ARTIFACTS = {
-    "intake": "docs/development/<slug>/intake.json",
-    "contract": "docs/development/<slug>/contract.json",
+    "intake": ["docs/development/<slug>/intake.json",
+               "openspec/changes/<slug>/proposal.md"],
+    "contract": ["docs/development/<slug>/contract.json",
+                 "openspec/changes/<slug>/design.md",
+                 "openspec/changes/<slug>/tasks.md"],
 }
 
 
 def approval_artifact(stage, slug):
-    """Absolute path of the artifact a stage's approval binds to, or None."""
-    rel = APPROVAL_ARTIFACTS.get(stage)
-    return artifact_path(rel, slug) if rel else None
+    """Absolute path of the FIRST required artifact a stage's approval binds
+    to, or None for an unbound stage. Compat shim for callers that want "the"
+    single artifact; write_approval/marker_valid use the full candidate list
+    (APPROVAL_ARTIFACTS) and the flow-aware required set (approval_required)
+    instead. `required` is already slug-substituted."""
+    required = approval_required(stage, slug)
+    if not required:
+        return None
+    return os.path.join(_lib.root(), *required[0].split("/"))
+
+
+def approval_required(stage, slug):
+    """Rel-paths (slug substituted) that MUST exist for `stage`'s approval to
+    be confirmable for this slug's flow. Flow-aware: a feature intake needs
+    proposal.md too; a bug intake needs only intake.json (proposal.md is a
+    soft member -- bound only if present). A feature contract needs tasks.md;
+    a bug Tier 0/1 contract needs only contract.json (bug Tier 2 is T3's job).
+    Candidates in APPROVAL_ARTIFACTS that are NOT in this list are soft
+    members: bound only if present at confirm time, never required."""
+    ttype, _tier = flow_profile(slug)
+    if stage == "intake":
+        req = ["docs/development/<slug>/intake.json"]
+        if ttype == "feature":
+            req.append("openspec/changes/<slug>/proposal.md")
+        return [r.replace("<slug>", slug) for r in req]
+    if stage == "contract":
+        req = ["docs/development/<slug>/contract.json"]
+        if ttype == "feature":
+            req.append("openspec/changes/<slug>/tasks.md")
+        return [r.replace("<slug>", slug) for r in req]
+    return []
 
 
 def marker_valid(slug, stage):
     """THE single definition of "this approval marker counts".
 
-    Bound stages: marker JSON must carry sha256 equal to the artifact's current
-    hash (pre-P2 markers without sha256 are invalid -> one-time re-confirm
+    Bound stages: marker JSON must carry a non-empty sha256_map equal to the
+    CURRENT hash of every mapped artifact (pre-list markers carrying a single
+    `sha256` field, or no hash at all, are invalid -> one-time re-confirm
     after upgrade). Unbound stages: marker presence suffices."""
     marker = os.path.join(approvals_dir(), slug, stage + ".ok")
     try:
@@ -59,13 +94,16 @@ def marker_valid(slug, stage):
         return False
     if not isinstance(data, dict):
         return False  # malformed marker (valid JSON, not an object) -> invalid
-    target = approval_artifact(stage, slug)
-    if target is None:
+    if stage not in APPROVAL_ARTIFACTS:  # unbound stage: presence suffices
         return True
-    stored = data.get("sha256")
-    if not isinstance(stored, str) or not stored:
-        return False
-    return stored == _lib.file_sha256(target)
+    smap = data.get("sha256_map")
+    if not isinstance(smap, dict) or not smap:
+        return False  # legacy single-sha256 (or empty map) -> invalid
+    for rel, stored in smap.items():
+        current = _lib.file_sha256(os.path.join(_lib.root(), *str(rel).split("/")))
+        if not isinstance(stored, str) or current != stored:
+            return False
+    return True
 
 
 def norm(p):

@@ -58,6 +58,29 @@ def _write(tmp, rel, obj):
         h.write(obj if isinstance(obj, str) else json.dumps(obj))
 
 
+# Task 2: mirrors _stage.APPROVAL_ARTIFACTS -- candidate paths a stage's
+# approval marker MAY bind to; bound (hashed into sha256_map) iff present.
+_APPROVAL_CANDIDATES = {
+    "intake": ["docs/development/card/intake.json",
+               "openspec/changes/card/proposal.md"],
+    "contract": ["docs/development/card/contract.json",
+                 "openspec/changes/card/design.md",
+                 "openspec/changes/card/tasks.md"],
+}
+
+
+def _sha256_map(tmp, stage):
+    out = {}
+    for rel in _APPROVAL_CANDIDATES.get(stage, []):
+        src = os.path.join(tmp, *rel.split("/"))
+        if os.path.isfile(src):
+            # hash the bytes actually on disk (post-serialization), not the
+            # source dict -- marker_valid compares against the file's sha256.
+            with open(src, "rb") as h:
+                out[rel] = hashlib.sha256(h.read()).hexdigest()
+    return out
+
+
 def make_root(intake=None, verdict=None, contract=None, openspec=None,
               approvals=None, tasks_md=None):
     """Temp root. openspec: dict of relpath-under-openspec/changes/<slug> -> text.
@@ -75,15 +98,8 @@ def make_root(intake=None, verdict=None, contract=None, openspec=None,
         _write(tmp, "openspec/changes/card/tasks.md", tasks_md)
     for stage in (approvals or []):
         payload = {"stage": stage, "slug": "card", "via": "cli"}
-        bound = {"intake": "docs/development/card/intake.json",
-                 "contract": "docs/development/card/contract.json"}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                # hash the bytes actually on disk (post-serialization), not the
-                # source dict -- marker_valid compares against the file's sha256.
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage)
         _write(tmp, ".gigacode/approvals/card/" + stage + ".ok", payload)
     return tmp
 
@@ -548,8 +564,10 @@ def _post(base, payload):
 
 def test_confirm_enabled_pin():
     obs = load_mod("observer")
+    # Task 2: a FEATURE intake requires proposal.md too (intake now owns it).
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
-                            "acceptance": [], "constraints": [], "understanding": "u"})
+                            "acceptance": [], "constraints": [], "understanding": "u"},
+                    openspec={"proposal.md": "# Proposal\n"})
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:
@@ -603,12 +621,15 @@ def test_confirm_enabled_pin():
 
 def test_confirm_default_no_pin_mode():
     obs = load_mod("observer")
-    # P2.1: write_approval binds to the artifact's sha256, so a REAL contract.json
-    # must exist for a "contract" confirm to succeed (a bound stage with no
-    # artifact is refused -- see test_confirm_missing_artifact below).
+    # P2.1: write_approval binds to the artifacts' sha256_map, so a REAL
+    # contract.json must exist for a "contract" confirm to succeed (a bound
+    # stage with no artifact is refused -- see test_confirm_missing_artifact
+    # below). Task 2: a FEATURE contract also requires tasks.md (contract now
+    # owns it, Task 1 re-partition) -- provide it or write_approval raises.
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
                             "acceptance": [], "constraints": [], "understanding": "u"},
-                    contract={"scope_globs": ["src/**"], "modules": ["c"]})
+                    contract={"scope_globs": ["src/**"], "modules": ["c"]},
+                    tasks_md="# Tasks\n")
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:
@@ -711,8 +732,10 @@ def test_confirm_lockout():
 def test_confirm_origin():
     import urllib.request, urllib.error
     obs = load_mod("observer")
+    # Task 2: a FEATURE intake requires proposal.md too (intake now owns it).
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
-                            "acceptance": [], "constraints": [], "understanding": "u"})
+                            "acceptance": [], "constraints": [], "understanding": "u"},
+                    openspec={"proposal.md": "# Proposal\n"})
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:

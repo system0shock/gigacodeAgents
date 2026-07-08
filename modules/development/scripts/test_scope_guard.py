@@ -49,9 +49,13 @@ def make_root(contracts=None, approved=None):
         os.makedirs(ad, exist_ok=True)
         cpath = os.path.join(tmp, "docs", "development", slug, "contract.json")
         payload = {"stage": "contract", "slug": slug, "via": "cli"}
+        # Task 2: markers bind a sha256_map of whichever candidate artifacts
+        # (contract.json/design.md/tasks.md) exist -- this fixture only ever
+        # creates contract.json, so the map has exactly that one entry.
+        rel = "docs/development/%s/contract.json" % slug
         if os.path.isfile(cpath):
             with open(cpath, "rb") as h:
-                payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+                payload["sha256_map"] = {rel: hashlib.sha256(h.read()).hexdigest()}
         with open(os.path.join(ad, "contract.ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     subprocess.run(["git", "init", "-q"], cwd=tmp,
