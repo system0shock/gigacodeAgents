@@ -118,7 +118,10 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    контекст (`repo-context`) и строить impact map в `journal.md`.
 3. Заморозь scope: `docs/development/<slug>/contract.json` (`scope_globs`,
    `modules`; шаблон `docs/templates/contract.json`); тем же ходом допиши
-   `design.md` + `tasks.md` (`/opsx:propose <slug>`, фаза contract) и доведи
+   `tasks.md` (всегда) и, если в изменении есть архитектурное
+   решение/trade-off/риск, `design.md` (для чисто механической правки его
+   можно опустить — openspec не требует его для apply; критерии — скилл
+   `openspec-propose`) (`/opsx:propose <slug>`, фаза contract) и доведи
    change до `openspec validate <slug> --strict`.
 4. **СТОП (человек):** дождись `confirm.py contract <slug>` — запись
    production-кода до этого заблокирована.
@@ -161,10 +164,11 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    (`contract.json` генерируется из intake; отдельного contract-стопа нет).
 4. **Tier 2:** дальше как фичевый флоу от contract — заморозь scope в
    `contract.json` и тем же ходом заведи весь OpenSpec change целиком
-   (`proposal.md` + `design.md` + `tasks.md`, `/opsx:propose <slug>`, фаза
-   contract — багов-интейк несёт только триаж, без `proposal.md`), доведи до
-   `openspec validate <slug> --strict` → `confirm.py contract` → implement →
-   delivery.
+   (`proposal.md` + `tasks.md` всегда, `design.md` — если есть
+   решение/trade-off (критерии как в Feature Flow), `/opsx:propose <slug>`,
+   фаза contract — багов-интейк несёт только триаж, без `proposal.md`),
+   доведи до `openspec validate <slug> --strict` → `confirm.py contract` →
+   implement → delivery.
 5. **Tier 0/1, стадия repro:** напиши падающий регрессионный тест (только
    тест-файлы — прод-код ещё заблокирован) и задекларируй его в
    `repro-request.json` (`test_id`, `test_files`); Tier 1 — плюс
@@ -190,9 +194,11 @@ Authoritative specifications use OpenSpec under `openspec/` (see
 1. Create or continue a change with `/opsx:propose "<slug>"` (or `openspec new
    change "<slug>"`) (id change = slug задачи). This produces
    `openspec/changes/<change-id>/` in two phases, one per dev-flow stop:
-   `proposal.md` + delta specs at intake (before `confirm.py intake`), then
-   `design.md` + `tasks.md` at contract (before `confirm.py contract`) — see
-   the `openspec-propose` skill.
+   `proposal.md` + delta specs at intake (before `confirm.py intake`), then at
+   contract (before `confirm.py contract`) — `tasks.md` always, plus
+   `design.md` only when the change carries a real decision/trade-off/risk
+   (OpenSpec doesn't require it for apply: `applyRequires: ["tasks"]`) — see
+   the `openspec-propose` skill for the exact criteria.
 2. Keep the authoritative requirement/scenario detail in the change's spec
    delta, not in free-form notes.
 3. A change is not ready for implementation until
@@ -250,9 +256,9 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
   handoff-сообщение человеку («заполнил intake.json и proposal.md, жду
   `python .gigacode/hooks/confirm.py intake <slug>`») и **ноль tool-call
   после**. Не пиши `contract.json`, `design.md` или `tasks.md` в том же ответе.
-- **После `contract.json` + `design.md`/`tasks.md` (+ `openspec validate
-  --strict`)** → ЗАВЕРШИ ХОД: handoff про `confirm.py contract <slug>`. Не
-  пиши production-код в том же ответе.
+- **После `contract.json` + `tasks.md` (+ `design.md`, если он нужен по
+  критериям выше) (+ `openspec validate --strict`)** → ЗАВЕРШИ ХОД: handoff
+  про `confirm.py contract <slug>`. Не пиши production-код в том же ответе.
 - **После правок кода (coder)** → ЗАВЕРШИ ХОД: Stop запустит `gate_verdict`
   (реальный `test.command`), который запишет `verdict.json`. Не пиши
   `pr-summary.md` до `result: "pass"`.
@@ -267,8 +273,8 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
 Активные остановки v1:
 
 - **contract → нужен полный intake + подтверждение понимания (человек).** Запись
-  `docs/development/<slug>/contract.json`, `openspec/changes/<slug>/design.md` и
-  `tasks.md` заблокирована, пока (1) в `intake.json` не заполнены все
+  `docs/development/<slug>/contract.json`, `tasks.md` и (когда пишется)
+  `design.md` заблокирована, пока (1) в `intake.json` не заполнены все
   required-поля для `task_type` (`intake_complete` — гейт назовёт недостающие)
   И (2) человек **вне сессии агента** не выполнит
   `python .gigacode/hooks/confirm.py intake <slug>`, подтвердив рестейт
@@ -277,7 +283,7 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
   для записи сразу на стадии intake — отдельного стопа под него нет; он
   замораживается тем же подтверждением intake (`frozen_after`). Исключение —
   bug Tier 2: его intake несёт только триаж, и `proposal.md` там пишется
-  вместе с `design.md`/`tasks.md` на contract (см. Bug Flow).
+  вместе с `tasks.md` (и `design.md`, если нужен) на contract (см. Bug Flow).
 - **implement → пиши код в рамках scope (overshoot = ask).** Пока контракт
   заморожен (approval:contract есть), запись code-файла **вне `scope_globs`**
   даёт `ask` (`gate_scope_guard` — overshoot): подтверди расширение явно. Внутри

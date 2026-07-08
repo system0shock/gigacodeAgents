@@ -14,8 +14,9 @@ dev-flow stage:
 
 - **Intake phase** (before `confirm.py intake <slug>`): `proposal.md` +
   spec deltas (`specs/<capability>/spec.md`). STOP after these.
-- **Contract phase** (after intake is approved): `design.md`
-  (+ `## Test approach`) + `tasks.md`. STOP after these.
+- **Contract phase** (after intake is approved): `tasks.md` (always), plus
+  `design.md` (+ `## Test approach`) when the change has a real decision to
+  record — see Phase B step 3 for the criteria. STOP after these.
 
 Never write both phases' artifacts in one turn, and never write implementation
 code from this skill - the `implement` stage is gated on the contract
@@ -118,7 +119,17 @@ When ready to implement, run /opsx:apply
    what stubs/fixtures/mocks do those tests need before they can even run?*
    Fold its findings into the two artifacts below.
 
-3. **Write `design.md`**
+3. **Decide whether `design.md` is needed**
+
+   Write `design.md` when the change carries a real decision — a choice
+   between alternatives, a trade-off, a risk, or an impact on
+   architecture/data/security/performance. Skip it for a purely mechanical
+   change with an obvious implementation and no alternatives to weigh —
+   OpenSpec does not require `design.md` for apply (`applyRequires:
+   ["tasks"]`). Never write an empty or template-only `design.md` just to
+   have the file exist; that defeats the point of the check.
+
+   When it's needed:
    ```bash
    openspec instructions design --change "<name>" --json
    ```
@@ -127,7 +138,11 @@ When ready to implement, run /opsx:apply
    fan-out from step 2: which tests exercise the acceptance criteria, and
    which stubs/fixtures/mocks are currently missing.
 
-4. **Write `tasks.md`**
+   When it's skipped, still capture the `## Test approach` findings from
+   step 2 — fold them into `tasks.md` as a short note (which tests exercise
+   the acceptance criteria, what's missing) so that information isn't lost.
+
+4. **Write `tasks.md`** (always — required for `applyRequires`)
    ```bash
    openspec instructions tasks --change "<name>" --json
    ```
@@ -140,8 +155,8 @@ When ready to implement, run /opsx:apply
    ```bash
    openspec validate "<name>" --strict
    ```
-   `proposal`, `specs`, `design`, and `tasks` should all be `done` now and
-   `applyRequires` satisfied.
+   `proposal`, `specs`, and `tasks` should be `done` now (and `design` too,
+   if step 3 decided one was needed) and `applyRequires` satisfied.
 
 6. **STOP.** Do NOT start writing implementation code in this turn — that's
    the `implement` stage, gated on contract approval, not part of this skill.
@@ -158,7 +173,9 @@ After Phase A, summarize:
 - "Intake artifacts ready — waiting on `confirm.py intake <slug>`."
 
 After Phase B, summarize:
-- `design.md` (note the Test approach findings) + `tasks.md` created
+- `design.md` (note the Test approach findings), if you wrote one, + the
+  always-required `tasks.md`; if `design.md` was skipped, say why (mechanical
+  change, no decision to record)
 - "Contract artifacts ready — waiting on `confirm.py contract <slug>`."
 - Once confirmed: "Run `/opsx:apply` or ask me to implement to start working on the tasks."
 
@@ -174,7 +191,8 @@ After Phase B, summarize:
 
 **Guardrails**
 - Only write the artifacts owned by your current phase (Phase A: proposal +
-  specs; Phase B: design + tasks) — never both phases in one turn
+  specs; Phase B: tasks always, design when step 3's criteria apply) — never
+  both phases in one turn
 - Always read dependency artifacts before creating a new one
 - If context is critically unclear, ask the user - but prefer making reasonable decisions to keep momentum
 - If a change with that name already exists when starting Phase A, that usually means you're resuming it - continue, don't recreate

@@ -46,6 +46,10 @@ In a change's delta spec, the top-level section is one of:
   `## Risks / Trade-offs`, `## Test approach`.
 - `tasks.md`: numbered task groups (`## 1. Group`) with `- [ ]` checkbox items.
 
+`design.md` is optional: write it when the change carries a decision,
+trade-off, or risk; skip it for a mechanical change — OpenSpec does not
+require it for apply (`applyRequires: ["tasks"]`).
+
 ## Validation
 
 A change is not "ready" until `openspec validate <change-id> --strict` passes.
@@ -56,7 +60,8 @@ non-zero exit as a blocking failure; fix the structure, do not bypass it.
 
 1. `/opsx:propose "<idea>"` — two phases, one per dev-flow stop: intake phase
    writes `proposal.md` + spec deltas (before `confirm.py intake`); contract
-   phase writes `design.md` + `tasks.md` (before `confirm.py contract`).
+   phase writes `tasks.md` (always) and `design.md` (when it carries a
+   decision, per above) (before `confirm.py contract`).
 2. `/opsx:apply` — implement the tasks.
 3. `/opsx:archive` — move the completed change to `changes/archive/` and update
    `openspec/specs/`.
