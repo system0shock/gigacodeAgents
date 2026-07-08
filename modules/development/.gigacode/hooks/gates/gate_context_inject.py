@@ -110,40 +110,41 @@ def stage_steer():
             return ""
         nxt = min(locked, key=lambda s: s["order"])
         if nxt["id"] == "contract":
-            return ("СТЕЕР: ты на переходе intake → contract для '%s'. Сначала "
-                    "заполни intake.json (недостающие поля назовёт гейт), затем "
-                    "ЗАВЕРШИ ХОД — человек подтвердит: "
-                    "python .gigacode/hooks/confirm.py intake %s. НЕ пиши "
-                    "contract.json до подтверждения." % (slug, slug))
-        if nxt["id"] == "plan":
-            return ("СТЕЕР: ты на переходе contract → plan для '%s'. Сначала "
-                    "заморозь scope в contract.json, затем ЗАВЕРШИ ХОД — человек "
-                    "подтвердит: python .gigacode/hooks/confirm.py contract %s. "
-                    "НЕ пиши openspec proposal до подтверждения." % (slug, slug))
+            return ("СТЕЕР: ты на переходе intake → contract для '%s'. Заверши "
+                    "intake.json (недостающие поля назовёт гейт) и "
+                    "openspec/changes/%s/proposal.md, затем ЗАВЕРШИ ХОД — "
+                    "человек подтвердит: python .gigacode/hooks/confirm.py "
+                    "intake %s. НЕ пиши contract.json до подтверждения."
+                    % (slug, slug, slug))
         return ""
     steer = {
         "intake": ("СТЕЕР: ты на стадии intake для '%s'. Заполни "
-                   "docs/development/%s/intake.json (scope_intent, acceptance, "
-                   "understanding для feature; repro, expected, actual, severity, "
-                   "understanding + триаж-поля (expected_basis, expected_ref, "
-                   "behavior_change, root_cause_status, repro_status, "
-                   "scope_globs, modules) для bug). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
-                   "contract.json." % (slug, slug)),
-        "contract": ("СТЕЕР: ты на стадии contract для '%s' (intake подтверждён). "
-                     "Заморозь scope в docs/development/%s/contract.json "
-                     "(scope_globs, modules). ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
-                     "openspec/changes/%s/proposal.md." % (slug, slug, slug)),
-        "plan": ("СТЕЕР: ты на стадии plan для '%s' (contract подтверждён). Создай "
-                 "openspec change с id = %s (/opsx:propose %s), доведи до "
-                 "openspec validate %s --strict. ПОСЛЕ — ЗАВЕРШИ ХОД. НЕ пиши "
-                 "production-код до следующей стадии." % (slug, slug, slug, slug)),
+                   "docs/development/%s/intake.json (task_type для feature; "
+                   "repro, expected, actual, severity, understanding + "
+                   "триаж-поля (expected_basis, expected_ref, behavior_change, "
+                   "root_cause_status, repro_status, scope_globs, modules) для "
+                   "bug) И напиши openspec/changes/%s/proposal.md (Why / What "
+                   "Changes + spec-дельты). ПОСЛЕ — ЗАВЕРШИ ХОД — человек "
+                   "подтвердит: python .gigacode/hooks/confirm.py intake %s. "
+                   "НЕ пиши contract.json до подтверждения."
+                   % (slug, slug, slug, slug)),
+        "contract": ("СТЕЕР: ты на стадии contract для '%s' (intake "
+                     "подтверждён). Заморозь scope в "
+                     "docs/development/%s/contract.json (scope_globs, "
+                     "modules) И напиши openspec/changes/%s/design.md + "
+                     "tasks.md; учти тест-инфру (какие тесты покрывают "
+                     "acceptance, какие заглушки/фикстуры нужны). ПОСЛЕ — "
+                     "ЗАВЕРШИ ХОД — человек подтвердит: python "
+                     ".gigacode/hooks/confirm.py contract %s."
+                     % (slug, slug, slug, slug)),
         "repro": ("СТЕЕР: ты на стадии repro для '%s' (bug Tier 0/1). Напиши "
                   "ПАДАЮЩИЙ регрессионный тест (только тест-файлы), задекларируй "
                   "его в docs/development/%s/repro-request.json (test_id, "
                   "test_files) и ЗАВЕРШИ ХОД — машина запишет red-факт в "
                   "repro.json. Tier 1: плюс diagnosis.md. НЕ трогай прод-код."
                   % (slug, slug)),
-        "implement": ("СТЕЕР: ты на стадии implement для '%s' (plan готов). "
+        "implement": ("СТЕЕР: ты на стадии implement для '%s' (contract "
+                      "подтверждён, план готов). "
                       "Оркестратор-цикл по tasks.md:\n"
                       "1. Прочитай openspec/changes/%s/tasks.md, возьми первую "
                       "ГРУППУ (секция '## N.') с незакрытыми [ ].\n"
