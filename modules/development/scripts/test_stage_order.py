@@ -54,9 +54,11 @@ def check(name, condition, detail=""):
 _APPROVAL_CANDIDATES = {
     "intake": ["docs/development/%s/intake.json",
                "openspec/changes/%s/proposal.md"],
+    # tasks.md is presence-only (unbound/unfrozen): the implement loop must
+    # edit its checkboxes, so it is NOT a hash-bound candidate. contract.json +
+    # design.md stay bound.
     "contract": ["docs/development/%s/contract.json",
-                 "openspec/changes/%s/design.md",
-                 "openspec/changes/%s/tasks.md"],
+                 "openspec/changes/%s/design.md"],
 }
 
 
@@ -554,8 +556,10 @@ def test_live_stages_repartition():
           ("openspec/changes/*/proposal.md", "intake") in frozen, frozen)
     check("live_design_frozen_after_contract",
           ("openspec/changes/*/design.md", "contract") in frozen, frozen)
-    check("live_tasks_frozen_after_contract",
-          ("openspec/changes/*/tasks.md", "contract") in frozen, frozen)
+    # tasks.md is presence-only: NOT frozen (the implement loop edits its
+    # checkboxes). Variant A of the whole-branch fix.
+    check("live_tasks_not_frozen_after_contract",
+          ("openspec/changes/*/tasks.md", "contract") not in frozen, frozen)
 
     check("live_delivery_requires_verdict_pass",
           any(p.get("type") == "verdict_pass"
@@ -1139,11 +1143,13 @@ def test_marker_list_binding():
     st = load_gate("_stage")
     confirm = load_hook("confirm")
 
-    # marker_over_list: contract.json + tasks.md present (feature flow) ->
-    # confirm binds both; editing either invalidates the marker.
+    # marker_over_list: contract.json + design.md present (feature flow) ->
+    # confirm binds both; editing either invalidates the marker. (tasks.md is
+    # presence-only now -- unbound -- so design.md is the second bound member.)
     tmp = make_root(stages_obj=FULL_STAGES, files={
         "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
         "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/design.md": "# Design\n",
         "openspec/changes/card/tasks.md": "# Tasks\n"})
     try:
         with root_at(tmp):
@@ -1153,21 +1159,24 @@ def test_marker_list_binding():
             check("marker_over_list_two_entries",
                   set(data.get("sha256_map", {})) ==
                   {"docs/development/card/contract.json",
-                   "openspec/changes/card/tasks.md"}, data)
+                   "openspec/changes/card/design.md"}, data)
+            check("marker_over_list_tasks_not_bound",
+                  "openspec/changes/card/tasks.md"
+                  not in data.get("sha256_map", {}), data)
             check("marker_over_list_valid",
                   st.marker_valid("card", "contract") is True)
-            with open(os.path.join(tmp, "openspec", "changes", "card", "tasks.md"),
+            with open(os.path.join(tmp, "openspec", "changes", "card", "design.md"),
                       "w", encoding="utf-8") as h:
-                h.write("# Tasks\nedited\n")
+                h.write("# Design\nedited\n")
             check("marker_over_list_edit_invalidates",
                   st.marker_valid("card", "contract") is False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # design_soft_member: contract.json + tasks.md present, design.md absent
-    # at confirm time -> confirm does not raise, marker valid. Creating
-    # design.md afterwards does NOT retroactively invalidate the marker (it
-    # was never bound); editing contract.json (a bound member) does.
+    # design_soft_member: contract.json present, design.md absent at confirm
+    # time -> confirm does not raise, marker valid. Creating design.md
+    # afterwards does NOT retroactively invalidate the marker (it was never
+    # bound); editing contract.json (a bound member) does.
     tmp = make_root(stages_obj=FULL_STAGES, files={
         "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
         "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
@@ -1211,6 +1220,80 @@ def test_marker_list_binding():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_tasks_presence_only():
+    """Whole-branch fix (variant A): tasks.md is presence-only for an
+    openspec-flow contract -- it must EXIST to confirm the contract (a plan
+    with tasks was approved), but it is NOT hash-bound and NOT frozen, so the
+    implement loop can tick its checkboxes without re-arming the checkpoint or
+    invalidating approval:contract."""
+    g = load_gate("gate_stage_order")
+    confirm = load_hook("confirm")
+    live = _load_live_stages()
+
+    # tasks_edit_allowed_during_implement: a feature with intake+contract
+    # approved. Editing tasks.md is a contract-stage write (its writes-glob
+    # still owns tasks.md) gated only by approval:intake + intake_complete
+    # (both hold), and tasks.md is no longer in frozen_after -> allow. And
+    # actually editing it on disk leaves approval:contract valid (unbound).
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "openspec/changes/card/proposal.md": "# Proposal\n",
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/design.md": "# Design\n",
+        "openspec/changes/card/tasks.md": "# Tasks\n- [ ] a\n"},
+        approvals=[("intake", "card"), ("contract", "card")])
+    try:
+        with root_at(tmp):
+            check("tasks_edit_allowed_during_implement",
+                  g.run(ev("openspec/changes/card/tasks.md"))["decision"] == "allow",
+                  g.run(ev("openspec/changes/card/tasks.md")).get("reason", ""))
+            st = load_gate("_stage")
+            check("tasks_presence_contract_marker_valid_before",
+                  st.marker_valid("card", "contract") is True)
+            # tick a checkbox on disk -> marker stays valid (tasks.md unbound)
+            with open(os.path.join(tmp, "openspec", "changes", "card", "tasks.md"),
+                      "w", encoding="utf-8") as h:
+                h.write("# Tasks\n- [x] a\n")
+            check("tasks_edit_keeps_contract_marker_valid",
+                  st.marker_valid("card", "contract") is True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # confirm_contract_requires_tasks_present (feature): tasks.md must exist to
+    # confirm contract (presence-only), but is never hash-bound.
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}'})
+    try:
+        with root_at(tmp):
+            try:
+                confirm.write_approval("contract", "card")
+                check("confirm_contract_requires_tasks_present", False,
+                      "expected ValueError (no tasks.md)")
+            except ValueError:
+                check("confirm_contract_requires_tasks_present", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            made = confirm.write_approval("contract", "card")
+            check("confirm_contract_with_tasks_ok", len(made) == 1, made)
+            marker = json.load(open(os.path.join(tmp, made[0]), encoding="utf-8"))
+            check("confirm_contract_tasks_not_in_map",
+                  "openspec/changes/card/tasks.md"
+                  not in marker.get("sha256_map", {}), marker)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_matrix()
     test_intake_complete()
@@ -1233,6 +1316,7 @@ def main():
     test_marker_hash_binding()
     test_marker_legacy_and_missing_artifact()
     test_marker_list_binding()
+    test_tasks_presence_only()
     test_verdict_freshness()
     test_verdict_legacy_no_tree()
     print(f"\nAll {PASSED} stage_order checks passed")

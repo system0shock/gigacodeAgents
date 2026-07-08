@@ -69,6 +69,19 @@ def write_approval(stage, slug, via="cli"):
     if not slug.replace("-", "").replace("_", "").isalnum():
         raise ValueError("invalid slug")
     collapse = _bug_scope(slug) if stage == "intake" else None  # may raise
+    # tasks.md: presence-only for an openspec-flow contract (feature OR bug
+    # Tier 2). The plan (tasks) must EXIST to confirm the contract, but tasks.md
+    # is NOT added to sha_map -- it is unbound/unfrozen so the implement loop can
+    # tick its checkboxes. bug Tier 0/1 (collapse path) has no openspec change,
+    # so the "feature or Tier 2" guard skips them.
+    if stage == "contract":
+        ttype, tier = _stage.flow_profile(slug)
+        if ttype == "feature" or (ttype == "bug" and tier == 2):
+            tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
+            if not os.path.isfile(tasks):
+                raise ValueError(
+                    "нет openspec/changes/%s/tasks.md — план (задачи) не готов, "
+                    "подтверждать contract нечего" % slug)
     root = _root()
     # Task 2: the marker binds to a LIST of candidate artifacts. A candidate
     # is bound (hashed into sha256_map) whenever it exists on disk; it is

@@ -17,8 +17,7 @@
   "frozen_after": [
     {"glob": "docs/development/*/contract.json", "approval": "contract"},
     {"glob": "openspec/changes/*/proposal.md", "approval": "intake"},
-    {"glob": "openspec/changes/*/design.md", "approval": "contract"},
-    {"glob": "openspec/changes/*/tasks.md", "approval": "contract"}
+    {"glob": "openspec/changes/*/design.md", "approval": "contract"}
   ],
   "stages": [
     {

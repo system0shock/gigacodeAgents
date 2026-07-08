@@ -36,12 +36,17 @@ def approvals_dir():
 # task) invalidates the marker -> the checkpoint re-arms. Not every candidate
 # is REQUIRED at confirm time (see approval_required) -- e.g. design.md may
 # not exist yet when contract is confirmed; it simply isn't bound until it is.
+#
+# tasks.md is deliberately NOT here: it is presence-only for an openspec-flow
+# contract (must exist to confirm -- see confirm.write_approval -- but is not
+# hash-bound and not frozen), because the implement loop must tick its
+# checkboxes without re-arming the contract checkpoint. contract.json +
+# design.md stay bound.
 APPROVAL_ARTIFACTS = {
     "intake": ["docs/development/<slug>/intake.json",
                "openspec/changes/<slug>/proposal.md"],
     "contract": ["docs/development/<slug>/contract.json",
-                 "openspec/changes/<slug>/design.md",
-                 "openspec/changes/<slug>/tasks.md"],
+                 "openspec/changes/<slug>/design.md"],
 }
 
 
@@ -84,14 +89,17 @@ def approval_candidates(stage, slug):
 
 
 def approval_required(stage, slug):
-    """Rel-paths (slug substituted) that MUST exist for `stage`'s approval to
-    be confirmable for this slug's flow. Flow-aware: a feature intake needs
-    proposal.md too; a bug intake needs only intake.json (proposal.md is a
-    soft member -- bound only if present). A feature contract needs tasks.md;
-    a bug Tier 2 contract needs proposal.md + tasks.md (it authors the whole
-    openspec set here); a bug Tier 0/1 contract needs only contract.json.
-    Candidates in approval_candidates that are NOT in this list are soft
-    members: bound only if present at confirm time, never required."""
+    """Rel-paths (slug substituted) that MUST exist AND be hash-bound for
+    `stage`'s approval to be confirmable for this slug's flow. Flow-aware: a
+    feature intake needs proposal.md too; a bug intake needs only intake.json
+    (proposal.md is a soft member -- bound only if present). A feature contract
+    needs only contract.json; a bug Tier 2 contract needs proposal.md too (it
+    authors the openspec set here); a bug Tier 0/1 contract needs only
+    contract.json. tasks.md is NOT in this list for any flow -- it is
+    presence-only (required to EXIST at confirm time, enforced in
+    confirm.write_approval, but never hash-bound/frozen so the implement loop
+    can edit it). Candidates in approval_candidates that are NOT in this list
+    are soft members: bound only if present at confirm time, never required."""
     ttype, _tier = flow_profile(slug)
     if stage == "intake":
         req = ["docs/development/<slug>/intake.json"]
@@ -99,12 +107,11 @@ def approval_required(stage, slug):
             req.append("openspec/changes/<slug>/proposal.md")
         return [r.replace("<slug>", slug) for r in req]
     if stage == "contract":
+        # tasks.md is presence-only (checked in confirm.write_approval), never a
+        # HASH-BOUND required member here. A bug Tier 2 still binds proposal.md.
         req = ["docs/development/<slug>/contract.json"]
-        if ttype == "feature":
-            req.append("openspec/changes/<slug>/tasks.md")
-        elif ttype == "bug" and _tier == 2:
+        if ttype == "bug" and _tier == 2:
             req.append("openspec/changes/<slug>/proposal.md")
-            req.append("openspec/changes/<slug>/tasks.md")
         return [r.replace("<slug>", slug) for r in req]
     return []
 

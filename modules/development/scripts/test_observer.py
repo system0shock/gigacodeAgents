@@ -63,9 +63,9 @@ def _write(tmp, rel, obj):
 _APPROVAL_CANDIDATES = {
     "intake": ["docs/development/card/intake.json",
                "openspec/changes/card/proposal.md"],
+    # tasks.md is presence-only (unbound): not a hash-bound contract candidate.
     "contract": ["docs/development/card/contract.json",
-                 "openspec/changes/card/design.md",
-                 "openspec/changes/card/tasks.md"],
+                 "openspec/changes/card/design.md"],
 }
 
 

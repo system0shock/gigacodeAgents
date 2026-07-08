@@ -63,9 +63,9 @@ def check(name, condition, detail=""):
 _APPROVAL_CANDIDATES = {
     "intake": ["docs/development/%s/intake.json",
                "openspec/changes/%s/proposal.md"],
+    # tasks.md is presence-only (unbound/unfrozen): not a hash-bound candidate.
     "contract": ["docs/development/%s/contract.json",
-                 "openspec/changes/%s/design.md",
-                 "openspec/changes/%s/tasks.md"],
+                 "openspec/changes/%s/design.md"],
 }
 
 
@@ -572,6 +572,12 @@ def main():
               and contract["generated_from"] == "intake" and contract["tier"] == 0, contract)
         check("collapse_intake_marker", stage_mod.marker_valid("b0", "intake"))
         check("collapse_contract_marker", stage_mod.marker_valid("b0", "contract"))
+        # bug_tier01_collapse_no_tasks_needed: the collapse stamps a valid
+        # contract approval WITHOUT any tasks.md (bug Tier 0/1 has no openspec
+        # plan); the presence-only tasks.md check applies to feature/Tier2 only.
+        check("bug_tier01_collapse_no_tasks_needed",
+              not os.path.exists(os.path.join(tmp, "openspec", "changes", "b0", "tasks.md"))
+              and stage_mod.marker_valid("b0", "contract"))
 
     # T5b existing contract.json is NOT overwritten (approval binds to it as-is)
     tmp = make_root(STAGES_FULL_BUG, files={
@@ -754,11 +760,11 @@ def main():
         "machine_owned": ["docs/development/*/verdict.json",
                           "docs/development/*/repro.json"],
         "bug_tier0_max_files": 5,
+        # tasks.md intentionally absent from frozen_after (presence-only).
         "frozen_after": [
             {"glob": "docs/development/*/contract.json", "approval": "contract"},
             {"glob": "openspec/changes/*/proposal.md", "approval": "intake"},
             {"glob": "openspec/changes/*/design.md", "approval": "contract"},
-            {"glob": "openspec/changes/*/tasks.md", "approval": "contract"},
         ],
         "stages": [
             {"id": "intake", "order": 0,
@@ -809,8 +815,9 @@ def main():
               out["decision"] == "allow", out.get("reason", ""))
 
     # T7c tier2_contract_binds_proposal: confirming contract for a bug Tier 2
-    # binds proposal.md (+ tasks.md) into the marker; editing proposal.md
-    # invalidates it. proposal.md is REQUIRED (missing -> confirm raises).
+    # binds proposal.md into the marker (tasks.md is presence-only, unbound);
+    # editing proposal.md invalidates it. proposal.md is REQUIRED (missing ->
+    # confirm raises); tasks.md is required-present but never hash-bound.
     tmp = make_root(STAGES_T3, files={
         "docs/development/b2/intake.json": TIER2,
         "docs/development/b2/contract.json": CONTRACT_JSON,
@@ -820,17 +827,19 @@ def main():
         check("tier2_candidates_include_proposal",
               "openspec/changes/<slug>/proposal.md"
               in stage_mod.approval_candidates("contract", "b2"))
-        check("tier2_required_proposal_tasks",
+        check("tier2_required_proposal_not_tasks",
               stage_mod.approval_required("contract", "b2") ==
               ["docs/development/b2/contract.json",
-               "openspec/changes/b2/proposal.md",
-               "openspec/changes/b2/tasks.md"])
+               "openspec/changes/b2/proposal.md"])
         made = confirm.write_approval("contract", "b2", via="test")
         check("tier2_contract_confirm_ok", len(made) == 1, made)
         marker = json.load(open(os.path.join(
             tmp, ".gigacode", "approvals", "b2", "contract.ok")))
         check("tier2_proposal_in_map",
               "openspec/changes/b2/proposal.md" in marker.get("sha256_map", {}),
+              marker)
+        check("tier2_tasks_not_in_map",
+              "openspec/changes/b2/tasks.md" not in marker.get("sha256_map", {}),
               marker)
         check("tier2_contract_marker_valid", stage_mod.marker_valid("b2", "contract"))
         with open(os.path.join(tmp, "openspec", "changes", "b2", "proposal.md"),
