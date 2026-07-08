@@ -151,7 +151,7 @@ def test_blocker():
     obs = load_mod("observer")
     snap = {"slug": "card", "stage": {"current": "contract", "stages": [
         {"id": "intake", "order": 0, "enterable": True, "met": [], "unmet": []},
-        {"id": "plan", "order": 2, "enterable": False, "met": [], "unmet": ["approval:contract"]}]}}
+        {"id": "implement", "order": 3, "enterable": False, "met": [], "unmet": ["approval:contract"]}]}}
     b = obs.blocker(snap, [rec(TS, "block", "Edit")])
     check("blocker_active", b["active"] is True, b)
     check("blocker_unmet", b["unmet"] == "approval:contract", b)
@@ -166,7 +166,7 @@ def test_enrich():
     obs = load_mod("observer")
     snap = {"session": "s-1", "slug": "card", "slug_candidates": ["card"],
             "stage": {"current": "contract", "stages": [
-                {"id": "plan", "order": 2, "enterable": False, "met": [],
+                {"id": "implement", "order": 3, "enterable": False, "met": [],
                  "unmet": ["approval:contract"]}]},
             "budget": {"used": 0, "limit": 2}, "scope": None, "decisions": []}
     with root_at(make_root(intake={"task_type": "feature", "scope_intent": "x",
@@ -181,28 +181,79 @@ def test_enrich():
     check("enrich_implement_key", "implement" in out, out)
 
 
+def _write_apply_ready(tmp, slug, state, tasks_text="# Tasks\n- [ ] a\n"):
+    """Materialize docs/development/<slug>/apply-ready.json the way
+    gate_stage_order._materialize_apply_ready does (Task 5): tree is EXACTLY
+    tasks.md, keyed by sha256 of the bytes actually on disk (not the source
+    string -- text-mode write can translate line endings, e.g. \\n -> \\r\\n
+    on Windows, so the hash must be taken post-write like _sha256_map does)."""
+    tasks_rel = "openspec/changes/%s/tasks.md" % slug
+    _write(tmp, tasks_rel, tasks_text)
+    with open(os.path.join(tmp, *tasks_rel.split("/")), "rb") as h:
+        sha = hashlib.sha256(h.read()).hexdigest()
+    _write(tmp, "docs/development/%s/apply-ready.json" % slug,
+           {"state": state, "tree": {tasks_rel: sha}})
+
+
 def test_implement_status():
     obs = load_mod("observer")
-    plan_ready = {"current": "plan", "stages": [
-        {"id": "plan", "order": 2, "enterable": True, "met": [], "unmet": []}]}
+    # no stage "plan" in the new topology -- the snapshot no longer carries
+    # such a stage at all; only "slug" + "verdict" drive implement_status now.
+    snap_base = {"slug": "card", "verdict": None}
     edits = [rec("2026-06-25T15:00:00+0300", "allow", "Edit", gate="gate_lint"),
              rec("2026-06-25T15:00:20+0300", "ask", "Edit", gate="gate_scope_guard")]
-    im = obs.implement_status({"stage": plan_ready, "verdict": None}, edits, NOW)
+
+    tmp = make_root()
+    _write_apply_ready(tmp, "card", "ready")
+    with root_at(tmp):
+        im = obs.implement_status(snap_base, edits, NOW)
     check("impl_active", im["active"] is True and im["edits"] == 2, im)
     check("impl_last_sec", im["last_sec"] == 10, im)  # NOW(15:00:30) - 15:00:20
-    # no code-edit gates -> None
-    check("impl_none_no_edits",
-          obs.implement_status({"stage": plan_ready, "verdict": None},
-                               [rec(TS, "allow", gate="git_guard")], NOW) is None)
+    check("impl_apply_ready_key", im["apply_ready"] == "ready", im)
+
+    # no code-edit gates -> None (checked without any apply-ready fixture)
+    with root_at(make_root()):
+        check("impl_none_no_edits",
+              obs.implement_status(snap_base, [rec(TS, "allow", gate="git_guard")], NOW)
+              is None)
+
     # passing verdict -> past implement -> None
-    check("impl_none_verdict_pass",
-          obs.implement_status({"stage": plan_ready, "verdict": {"result": "pass"}},
-                               edits, NOW) is None)
-    # plan not reached -> None
-    plan_locked = {"current": "contract", "stages": [
-        {"id": "plan", "order": 2, "enterable": False, "met": [], "unmet": ["approval:contract"]}]}
-    check("impl_none_plan_locked",
-          obs.implement_status({"stage": plan_locked, "verdict": None}, edits, NOW) is None)
+    tmp2 = make_root()
+    _write_apply_ready(tmp2, "card", "ready")
+    with root_at(tmp2):
+        check("impl_none_verdict_pass",
+              obs.implement_status({"slug": "card", "verdict": {"result": "pass"}},
+                                   edits, NOW) is None)
+
+    # no materialized apply-ready.json at all -> None (plan not confirmed yet)
+    with root_at(make_root()):
+        check("impl_none_without_apply_ready",
+              obs.implement_status(snap_base, edits, NOW) is None)
+
+
+def test_implement_status_pending_on_stale_tasks():
+    """apply-ready.json says ready, but tasks.md has since changed on disk
+    (sha mismatch against the stored tree) -> apply_ready degrades to
+    'pending', never lies 'ready' on stale data."""
+    obs = load_mod("observer")
+    edits = [rec("2026-06-25T15:00:00+0300", "allow", "Edit", gate="gate_lint")]
+    tmp = make_root()
+    _write_apply_ready(tmp, "card", "ready")
+    with root_at(tmp):
+        # tasks.md edited after materialization -> stale
+        _write(tmp, "openspec/changes/card/tasks.md", "# Tasks\n- [x] a\n- [ ] b\n")
+        im = obs.implement_status({"slug": "card", "verdict": None}, edits, NOW)
+    check("impl_pending_on_stale_tasks", im is not None and im["apply_ready"] == "pending", im)
+
+
+def test_implement_status_blocked_state():
+    obs = load_mod("observer")
+    edits = [rec("2026-06-25T15:00:00+0300", "allow", "Edit", gate="gate_lint")]
+    tmp = make_root()
+    _write_apply_ready(tmp, "card", "blocked")
+    with root_at(tmp):
+        im = obs.implement_status({"slug": "card", "verdict": None}, edits, NOW)
+    check("impl_blocked_state", im is not None and im["apply_ready"] == "blocked", im)
 
 
 def test_parse_ts():
@@ -418,6 +469,13 @@ def test_documents():
               order.index("verification.md") < order.index("verdict.json"), order)
         check("doc_family_split",
               m["proposal.md"]["family"] == "openspec" and m["intake.json"]["family"] == "flow", m)
+        # Task 6: re-phase openspec docs -- proposal/specs on intake (authored
+        # alongside intake.json), design/tasks on contract (frozen with it).
+        check("doc_proposal_phase_intake", m["proposal.md"]["phase"] == "intake", m["proposal.md"])
+        check("doc_tasks_phase_contract", m["tasks.md"]["phase"] == "contract", m["tasks.md"])
+        check("doc_design_phase_contract", m["design.md"]["phase"] == "contract", m["design.md"])
+        specs_doc = next(d for d in docs if d["label"] == "spec.md")
+        check("doc_spec_phase_intake", specs_doc["phase"] == "intake", specs_doc)
     check("documents_no_slug", obs.documents(None) == [])
 
 
@@ -436,13 +494,14 @@ def test_gates():
 
 def test_implement_steps():
     obs = load_mod("observer")
-    plan_ready = {"current": "plan", "stages": [
-        {"id": "plan", "order": 2, "enterable": True, "met": [], "unmet": []}]}
     edits = [dict(rec("2026-06-25T15:00:00+0300", "allow", gate="gate_lint"),
                   reason="edited src/cards/CardService.kt"),
              dict(rec("2026-06-25T15:00:20+0300", "ask", gate="gate_scope_guard"),
                   reason="overshoot: src/billing/Fee.kt")]
-    im = obs.implement_status({"stage": plan_ready, "verdict": None}, edits, NOW)
+    tmp = make_root()
+    _write_apply_ready(tmp, "card", "ready")
+    with root_at(tmp):
+        im = obs.implement_status({"slug": "card", "verdict": None}, edits, NOW)
     check("steps_present", len(im["steps"]) == 2, im)
     check("steps_file_parsed", im["steps"][0]["file"].endswith("CardService.kt"), im["steps"][0])
     check("steps_gate", im["steps"][1]["gate"] == "gate_scope_guard", im["steps"][1])
@@ -778,6 +837,8 @@ if __name__ == "__main__":
     test_blocker()
     test_enrich()
     test_implement_status()
+    test_implement_status_pending_on_stale_tasks()
+    test_implement_status_blocked_state()
     test_parse_ts()
     test_format_sse()
     test_build_snapshot()

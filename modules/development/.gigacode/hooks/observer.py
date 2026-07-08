@@ -112,9 +112,10 @@ def blocker(snapshot, decisions):
             "command": command, "reason": last_block.get("reason") if last_block else None}
 
 
-# Gates that fire on a source-code edit. There is no "implement" STAGE in
-# stages.json (the agent codes between plan-approval and the verdict), so
-# implement activity is inferred from these gates' decisions in the journal.
+# Gates that fire on a source-code edit. stages.json does have an "implement"
+# stage, but it carries no artifact/write of its own (entry_requires only) --
+# nothing flips the moment coding actually starts, so implement ACTIVITY is
+# still inferred from these gates' decisions in the journal.
 CODE_GATES = ("gate_lint", "gate_scope_guard", "gate_clean_code",
               "gate_existing_code", "gate_build")
 
@@ -150,19 +151,26 @@ def _step_file(reason):
 
 def implement_status(snapshot, decisions, now):
     """Live 'implement is happening' signal, or None. Active when there are
-    code-edit gate decisions, the plan stage has been reached, and no passing
-    verdict exists yet. Returns {active, edits, last_sec, steps}."""
+    code-edit gate decisions, no passing verdict exists yet, and the
+    materialized apply-ready.json (Task 5) confirms an openspec plan exists
+    for the slug -- reusing projection.read_apply_ready (file read + sha256
+    only, no subprocess: B1). There is no artifact that flips the moment
+    coding starts, so activity is still inferred from CODE_GATES decisions;
+    apply-ready now stands in for the removed 'plan stage reached' check and
+    additionally reports ready/blocked/pending for the UI indicator. Note:
+    apply-ready.json is only produced for openspec-flow slugs (feature, or
+    bug Tier 2) -- bug Tier 0/1 has no openspec change at all, so this panel
+    stays dark for them (pre-existing scope, not a regression here).
+    Returns {active, edits, last_sec, steps, apply_ready}."""
     edits = [d for d in decisions if d.get("gate") in CODE_GATES]
     if not edits:
         return None
     if (snapshot.get("verdict") or {}).get("result") == "pass":
         return None  # past implement — verdict already green
-    stages = (snapshot.get("stage") or {}).get("stages", [])
-    plan = next((s for s in stages if s.get("id") == "plan"), None)
-    # require the plan stage to exist AND be reached; if there is no plan stage we
-    # cannot confirm "implement", so stay conservative and report nothing.
-    if plan is None or not plan.get("enterable", False):
-        return None
+    slug = snapshot.get("slug")
+    ar = projection.read_apply_ready(slug) if slug else None
+    if ar is None:
+        return None  # plan not (yet) materialized as apply-ready -> stay conservative
     last_ts = None
     for d in edits:
         ts = parse_ts(d.get("ts"))
@@ -171,7 +179,8 @@ def implement_status(snapshot, decisions, now):
     last_sec = int((now - last_ts).total_seconds()) if last_ts else None
     steps = [{"gate": d.get("gate"), "decision": d.get("decision"),
               "file": _step_file(d.get("reason")), "ts": d.get("ts")} for d in edits[-8:]]
-    return {"active": True, "edits": len(edits), "last_sec": last_sec, "steps": steps}
+    return {"active": True, "edits": len(edits), "last_sec": last_sec, "steps": steps,
+            "apply_ready": ar}
 
 
 ALLOWED_DOC_PREFIXES = ("docs/development/", "openspec/changes/")
@@ -238,15 +247,17 @@ def documents(slug):
     # run notes (start at intake, grow through the whole flow)
     journal_rel = "docs/development/%s/journal.md" % slug
     add("flow", "intake", journal_rel, "present" if _isfile(journal_rel) else "pending")
-    # openspec
+    # openspec (Task 6 re-phase: proposal/specs are authored alongside intake;
+    # design/tasks are authored and frozen with the contract -- there is no
+    # "plan" stage in stages.json anymore, see frozen_after in .gigacode/stages.json)
     base = "openspec/changes/%s" % slug
-    add("openspec", "plan", base + "/proposal.md", "present" if _isfile(base + "/proposal.md") else "pending")
+    add("openspec", "intake", base + "/proposal.md", "present" if _isfile(base + "/proposal.md") else "pending")
     for spec in sorted(glob.glob(os.path.join(_root(), "openspec", "changes", slug, "specs", "*", "spec.md"))):
         rel = os.path.relpath(spec, _root()).replace("\\", "/")
-        add("openspec", "plan", rel, "present")
-    add("openspec", "plan", base + "/tasks.md",
+        add("openspec", "intake", rel, "present")
+    add("openspec", "contract", base + "/tasks.md",
         "present" if _isfile(base + "/tasks.md") else "pending", tasks_progress(slug))
-    add("openspec", "plan", base + "/design.md", "present" if _isfile(base + "/design.md") else "optional")
+    add("openspec", "contract", base + "/design.md", "present" if _isfile(base + "/design.md") else "optional")
     # delivery flow artifacts (verification comes BEFORE the verdict in the
     # choreography: evidence -> Stop produces verdict -> pr-summary)
     verification_rel = "docs/development/%s/verification.md" % slug
