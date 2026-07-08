@@ -767,9 +767,17 @@ def test_stop_invariant():
     _stop_code = "class X"
     _stop_tree = {"src/cards/X.kt":
                   hashlib.sha256(_stop_code.encode("utf-8")).hexdigest()}
+    # Task 4: apply-ready now real -- a "complete honest end-state" for an
+    # openspec-flow slug needs a tasks.md too (else Stop blocks on
+    # apply-ready). Real checkbox items (not just a heading) so this stays
+    # 'allow' both when the openspec CLI is installed (state:ready needs
+    # actual pending tasks, confirmed against the live CLI) and when it is
+    # not (fallback is a plain tasks.md file_exists check).
+    _stop_tasks = "# Tasks\n\n- [ ] Implement\n- [ ] Test\n"
     check("stop_delivery_in_order_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
+                             "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": _stop_code,
                              "docs/development/card/pr-summary.md": "done",
                              "docs/development/card/verdict.json":
@@ -781,10 +789,13 @@ def test_stop_invariant():
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
                              "src/cards/X.kt": "class X"},
                       approvals=[("intake", "card")]) == "block")
-    # source in an approved contract's scope -> allow
+    # source in an approved contract's scope -> allow. Task 4: needs a
+    # ready tasks.md too now (apply-ready), isolated from the scope concern
+    # this case is about.
     check("stop_source_in_scope_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
+                             "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": "class X"},
                       approvals=[("intake", "card"), ("contract", "card")]) == "allow")
     # source OUTSIDE the contract scope -> block
@@ -795,6 +806,97 @@ def test_stop_invariant():
                       approvals=[("intake", "card"), ("contract", "card")]) == "block")
     # no active task -> allow (don't brick unrelated Stops)
     check("stop_no_task_allow", stop_decide() == "allow")
+
+
+# Task 4: apply-ready -- "plan must exist before code" made real. An
+# openspec-flow slug (feature, or bug Tier 2) with changed production code
+# inside its APPROVED contract scope must have an apply-ready openspec change
+# (a valid tasks.md); otherwise Stop blocks. Shells to the openspec CLI ONLY
+# from _stop_invariant (never predicate_holds -- read-only contract B1); the
+# CLI-unavailable path is exercised here (same OPENSPEC_BIN-to-a-missing-path
+# trick as test_gates.py::test_spec_structure), which falls back to a plain
+# tasks.md file_exists check.
+_APPLY_READY_FEAT_FILES = {
+    "docs/development/card/intake.json": _STOP_FEAT,
+    "docs/development/card/contract.json": _STOP_CONTRACT,
+}
+# Bug Tier 0/1 has no openspec change at all (it is gated by red-fact, see
+# test_bug_flow.py) -- apply-ready must stay silent for it even with an
+# approved contract and changed in-scope production code.
+_APPLY_READY_BUG_STAGES = dict(STOP_STAGES,
+                               intake_required=dict(STOP_STAGES["intake_required"], bug=[]))
+_APPLY_READY_BUG_INTAKE = json.dumps({
+    "task_type": "bug", "behavior_change": False,
+    "expected_basis": "obvious-defect", "expected_ref": "ref",
+    "root_cause_status": "identified", "repro_status": "reproduced"})
+_APPLY_READY_BUG_CONTRACT = json.dumps({"scope_globs": ["src/bugs/**"], "modules": ["bugs"]})
+
+
+def test_apply_ready():
+    g = load_gate("gate_stage_order")
+    orig_changed = g._lib.changed_code_files
+    orig_active = g._stage.active_slugs
+
+    def patch_git(changed, slugs):
+        g._lib.changed_code_files = lambda: changed
+        g._stage.active_slugs = lambda: set(slugs)
+
+    try:
+        # CLI unavailable (OPENSPEC_BIN -> nonexistent binary), tasks.md
+        # absent -> fallback says 'blocked', Stop blocks naming apply-ready.
+        tmp = make_root(stages_obj=STOP_STAGES, files=_APPLY_READY_FEAT_FILES,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+        try:
+            with root_at(tmp):
+                patch_git(["src/cards/X.kt"], ["card"])
+                out = g.run({"hook_event_name": "Stop"})
+                check("apply_ready_fallback_blocks_without_tasks",
+                      out["decision"] == "block"
+                      and "apply-ready" in out.get("reason", ""), out)
+        finally:
+            os.environ.pop("OPENSPEC_BIN", None)
+
+        # same, but tasks.md IS present -> fallback says 'ready', no
+        # apply-ready block (other Stop checks are satisfied by this fixture,
+        # same as stop_source_in_scope_allow above, so the whole Stop allows).
+        files_with_tasks = dict(_APPLY_READY_FEAT_FILES, **{
+            "openspec/changes/card/tasks.md": "# Tasks\n"})
+        tmp = make_root(stages_obj=STOP_STAGES, files=files_with_tasks,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+        try:
+            with root_at(tmp):
+                patch_git(["src/cards/X.kt"], ["card"])
+                out = g.run({"hook_event_name": "Stop"})
+                check("apply_ready_fallback_allows_with_tasks",
+                      out["decision"] == "allow", out)
+        finally:
+            os.environ.pop("OPENSPEC_BIN", None)
+
+        # bug Tier 0/1: approved contract + in-scope changed code + a valid
+        # red-fact (the predicate that DOES gate this flow) -> allow, and
+        # apply-ready never even mentioned (it does not apply to this flow).
+        bug_code = "class Y"
+        bug_digest = hashlib.sha256(bug_code.encode("utf-8")).hexdigest()
+        bug_files = {
+            "docs/development/bug1/intake.json": _APPLY_READY_BUG_INTAKE,
+            "docs/development/bug1/contract.json": _APPLY_READY_BUG_CONTRACT,
+            "src/bugs/Y.kt": bug_code,
+            "docs/development/bug1/repro.json": json.dumps(
+                {"result": "red", "tree": {"src/bugs/Y.kt": bug_digest}}),
+        }
+        tmp = make_root(stages_obj=_APPLY_READY_BUG_STAGES, files=bug_files,
+                        approvals=[("intake", "bug1"), ("contract", "bug1")])
+        with root_at(tmp):
+            patch_git(["src/bugs/Y.kt"], ["bug1"])
+            out = g.run({"hook_event_name": "Stop"})
+            check("bug_tier01_not_apply_ready_gated",
+                  out["decision"] == "allow"
+                  and "apply-ready" not in out.get("reason", ""), out)
+    finally:
+        g._lib.changed_code_files = orig_changed
+        g._stage.active_slugs = orig_active
 
 
 def test_marker_hash_binding():
@@ -996,6 +1098,7 @@ def main():
     test_frozen_after()
     test_machine_owned()
     test_stop_invariant()
+    test_apply_ready()
     test_openspec_repartition()
     test_live_stages_repartition()
     test_confirm_is_agent_blocked()

@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
 import _stage
+import gate_spec_structure
 
 ESCAPE = ('If stages.json itself is broken, set "disableAllHooks": true in '
           ".gigacode/settings.json temporarily and report the issue.")
@@ -58,6 +59,22 @@ def _approved_contract_scope(slug, cfg):
         return [], False
     sg = data.get("scope_globs")
     return ([g for g in sg if isinstance(g, str)] if isinstance(sg, list) else []), True
+
+
+def _apply_ready(slug):
+    """('ready'|'blocked', reason) -- whether slug's openspec change is
+    apply-ready (a valid tasks.md an agent could hand to `openspec apply`).
+    Shells to the openspec CLI (Stop-only, never predicate_holds -- B1).
+    CLI down/errors/times out -> fail-open fallback to a plain tasks.md
+    file_exists check, recorded via journal_skip so the skip is auditable."""
+    data = gate_spec_structure.openspec_instructions("apply", slug)
+    if data is None:
+        _lib.journal_skip("gate_stage_order",
+                           "apply_ready_cli_unavailable: %s" % slug)
+        tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
+        return ("ready" if os.path.isfile(tasks) else "blocked"), "fallback"
+    return (("ready" if data.get("state") == "ready" else "blocked"),
+            str(data.get("state")))
 
 
 def _stop_invariant():
@@ -125,6 +142,31 @@ def _stop_invariant():
         # stage-locked artifact early). Test-only diffs ARE the repro work.
         test_globs = _lib.load_quality_gates().get("test_globs") or []
         prod = [p for p in changed if not _lib.matches_globs(p, test_globs)]
+        # apply-ready (Task 4): "a plan must exist before code" made real.
+        # An openspec-flow slug (feature, or bug Tier 2 -- both author a real
+        # openspec change) with changed production code inside its OWN
+        # approved contract scope must have an apply-ready openspec change
+        # (a valid tasks.md), or Stop blocks. Bug Tier 0/1 has no openspec
+        # change at all -- red-fact (below) gates it instead, so it is
+        # excluded by is_openspec_flow before marker_valid/scope is even
+        # consulted. Reuses `prod`/`cfg` already derived above -- no extra
+        # git call (channel-independent contract).
+        if prod:
+            for slug in sorted(active):
+                ttype, tier = _stage.flow_profile(slug)
+                is_openspec_flow = ttype == "feature" or (ttype == "bug" and tier == 2)
+                if not is_openspec_flow or not _stage.marker_valid(slug, "contract"):
+                    continue
+                scope, ok = _approved_contract_scope(slug, cfg)
+                if not ok or not any(_lib.matches_globs(p, scope) for p in prod):
+                    continue  # this slug's own scope owns none of the changed prod code
+                state, why = _apply_ready(slug)
+                if state != "ready":
+                    bad.append(
+                        "apply-ready: у '%s' изменён прод-код, но openspec-план "
+                        "не готов к apply (%s) — доведи change до валидного "
+                        "tasks.md (openspec instructions apply --change %s)"
+                        % (slug, why, slug))
         for slug in sorted(active):
             ttype, tier = _stage.flow_profile(slug)
             if ttype != "bug" or tier is None or tier > 1:
