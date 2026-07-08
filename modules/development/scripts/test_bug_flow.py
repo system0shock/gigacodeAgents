@@ -543,8 +543,13 @@ def main():
     confirm = load_hook("confirm")
 
     # T5a bug tier0 intake confirm -> contract.json generated + both markers,
-    # both hash-bound
+    # both hash-bound. test_globs duplicates the intake's own glob so the
+    # union is a no-op here (T5f below is the dedicated union test) --
+    # quality-gates.json is present because C1 now requires test_globs (or a
+    # declared exception) at collapse time, else it raises ValueError (T5h).
     tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps(
+            {"test_globs": ["src/main/java/cart/**"]}),
         "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
     with root_at(tmp):
         made = confirm.write_approval("intake", "b0", via="test")
@@ -557,6 +562,7 @@ def main():
 
     # T5b existing contract.json is NOT overwritten (approval binds to it as-is)
     tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps({"test_globs": ["src/test/**"]}),
         "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
         "docs/development/b0/contract.json": json.dumps(
             {"scope_globs": ["src/other/**"], "modules": ["other"]})})
@@ -564,6 +570,70 @@ def main():
         confirm.write_approval("intake", "b0", via="test")
         contract = json.load(open(os.path.join(tmp, "docs", "development", "b0", "contract.json")))
         check("collapse_no_overwrite", contract["scope_globs"] == ["src/other/**"], contract)
+
+    # T5f (C1) collapse with test_globs configured -> generated contract
+    # scope_globs contains both the intake globs and the test globs (dedupe,
+    # intake first).
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps(
+            {"test_globs": ["src/test/**", "src/main/java/cart/**"]}),  # 2nd dupes an intake glob
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+    with root_at(tmp):
+        confirm.write_approval("intake", "b0", via="test")
+        contract = json.load(open(os.path.join(tmp, "docs", "development", "b0", "contract.json")))
+        check("collapse_test_globs_union",
+              contract["scope_globs"] == ["src/main/java/cart/**", "src/test/**"], contract)
+
+    # T5g (C1) end-to-end shape of Probe B: bug tier 0 intake scope
+    # ["src/main/java/cart/**"], quality-gates test_globs: ["src/test/**"],
+    # collapse, then a changed test file in git -> gate_stage_order's Stop
+    # invariant does NOT emit "код вне scope контракта" for it, and
+    # gate_scope_guard.run on that write returns allow.
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps({"test_globs": ["src/test/**"]}),
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+    with root_at(tmp):
+        confirm.write_approval("intake", "b0", via="test")
+        gate = load_gate("gate_stage_order")
+        gate._lib.changed_code_files = lambda: ["src/test/java/CartRegressionTest.java"]
+        gate._stage.active_slugs = lambda: {"b0"}
+        out = gate.run({"hook_event_name": "Stop"})
+        check("probeB_stop_no_oos_block",
+              out["decision"] == "allow"
+              or "код вне scope контракта" not in out.get("reason", ""), out)
+        sg_gate = load_gate("gate_scope_guard")
+        sg_gate._stage.active_slugs = lambda: {"b0"}
+        out2 = sg_gate.run({"hook_event_name": "PreToolUse", "tool_name": "Write",
+                            "tool_input": {"file_path": "src/test/java/CartRegressionTest.java"}})
+        check("probeB_scope_guard_allow", out2["decision"] == "allow", out2)
+
+    # T5h (C1) empty test_globs and no exception -> ValueError, no marker, no
+    # contract on disk.
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps({}),  # no test_globs configured
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+    with root_at(tmp):
+        try:
+            confirm.write_approval("intake", "b0", via="test")
+            check("no_test_globs_raises", False, "no ValueError")
+        except ValueError:
+            check("no_test_globs_raises", True)
+        check("no_test_globs_no_marker", not stage_mod.marker_valid("b0", "intake"))
+        check("no_test_globs_no_contract",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "b0", "contract.json")))
+
+    # T5i (C1) empty test_globs but intake exception code declared -> succeeds,
+    # contract scope == intake scope (no test globs to append, no error).
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": json.dumps({}),
+        "docs/development/bx/intake.json": json.dumps(dict(
+            BUG_INTAKE_OK, repro_status="not-reproducible",
+            exception="observability-first"))})
+    with root_at(tmp):
+        confirm.write_approval("intake", "bx", via="test")
+        contract = json.load(open(os.path.join(tmp, "docs", "development", "bx", "contract.json")))
+        check("exception_no_test_globs_ok",
+              contract["scope_globs"] == BUG_INTAKE_OK["scope_globs"], contract)
 
     # T5c feature intake confirm -> single marker, no contract generated
     tmp = make_root(STAGES_FULL_BUG, files={

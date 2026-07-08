@@ -156,7 +156,9 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    hypothesis` → **Tier 1**; иначе **Tier 0**.
 3. **СТОП (человек):** `confirm.py intake <slug>` — один стоп подтверждает
    тир + понимание + scope. Для Tier 0/1 scope замораживается сразу
-   (`contract.json` генерируется из intake; отдельного contract-стопа нет).
+   (`contract.json` генерируется из intake `scope_globs` + настроенных
+   `test_globs` из `.gigacode/quality-gates.json` — запись репро-теста всегда
+   попадает в scope; отдельного contract-стопа нет).
 4. **Tier 2:** дальше как фичевый флоу — contract → `confirm.py contract` →
    OpenSpec change → plan → implement → delivery.
 5. **Tier 0/1, стадия repro:** напиши падающий регрессионный тест (только

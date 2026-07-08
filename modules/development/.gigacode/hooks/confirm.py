@@ -33,7 +33,18 @@ def _bug_scope(slug):
     """Spec §3.5: for a bug Tier 0/1 slug the intake stop also freezes scope.
     Returns (tier, scope_globs, modules) or None when no collapse applies.
     Raises ValueError when the collapse applies but scope fields are empty —
-    the confirm must not leave a half-collapsed state."""
+    the confirm must not leave a half-collapsed state.
+
+    C1 (final-review fix): the mandatory repro-stage regression test lives
+    under the test tree, outside the intake-declared production scope_globs.
+    Left as-is, the generated contract would not cover the test write, and
+    gate_scope_guard/gate_stage_order's Stop union check would deadlock the
+    repro turn. So the returned scope_globs is intake scope_globs UNION the
+    configured test_globs (.gigacode/quality-gates.json), deduped, intake
+    globs first. Without test_globs configured AND without a declared
+    exception code, the repro test could never be written in-scope — that is
+    also a half-collapsed state, so it raises ValueError (same discipline:
+    before any marker or contract write)."""
     ttype, tier = _stage.flow_profile(slug)
     if ttype != "bug" or tier is None or tier > 1:
         return None
@@ -46,7 +57,21 @@ def _bug_scope(slug):
         raise ValueError("bug Tier %d: заполни scope_globs и modules в intake.json "
                          "— intake-стоп замораживает scope (contract.json "
                          "генерируется из них)" % tier)
-    return tier, globs, mods
+    test_globs = [g for g in _lib.load_quality_gates().get("test_globs") or []
+                  if isinstance(g, str) and g.strip()]
+    exception = data.get("exception")
+    has_exception = exception in _stage.BUG_ENUMS["exception"]
+    if not test_globs and not has_exception:
+        raise ValueError(
+            "bug Tier %d: test_globs не настроен в .gigacode/quality-gates.json "
+            "— без него обязательный падающий регрессионный тест (repro-стадия) "
+            "нельзя записать внутри scope контракта, и флоу зайдёт в тупик. "
+            "Настрой test_globs или согласуй exception-код в intake.json" % tier)
+    merged = list(globs)
+    for g in test_globs:
+        if g not in merged:
+            merged.append(g)
+    return tier, merged, mods
 
 
 def write_approval(stage, slug, via="cli"):
