@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""gate_repro (Stop): the MECHANICAL producer of docs/development/<slug>/repro.json.
+
+Spec 2026-07-05 §3.3 (red-evidence). For each active bug Tier 0/1 slug with an
+agent-declared repro-request.json it runs the declared regression test via
+quality-gates test.single_command and records the outcome: non-zero exit -> a
+RED fact binding the declared test files' sha256 (this is what the red_fact
+predicate and the Stop invariant consume); exit 0 -> "not-red" (the test does
+not encode the bug — implement stays locked and the record names why).
+repro.json is machine-owned (P6, gate_stage_order blocks agent writes), so red
+cannot be self-reported (P4). Producer only: always returns allow — blocking
+is the red_fact predicate's job. With an approved exception code (spec §3.6)
+or a still-valid red-fact for the same declaration it is a no-op.
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _lib
+import _stage
+
+REPRO_TIMEOUT_CEILING = 620  # below the 630s Stop hook timeout (as gate_verdict)
+
+
+def _active_bug_slugs():
+    """Seam for tests: active slugs narrowed to bug Tier 0/1."""
+    out = []
+    for slug in sorted(_stage.active_slugs()):
+        ttype, tier = _stage.flow_profile(slug)
+        if ttype == "bug" and tier is not None and tier <= 1:
+            out.append(slug)
+    return out
+
+
+def _declared(slug):
+    path = os.path.join(_lib.root(), "docs", "development", slug,
+                        "repro-request.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    test_id = data.get("test_id")
+    files = data.get("test_files")
+    if not (isinstance(test_id, str) and test_id.strip()):
+        return None
+    if not (isinstance(files, list) and files
+            and all(isinstance(f, str) and f.strip() for f in files)):
+        return None
+    return {"test_id": test_id.strip(),
+            "test_files": [f.strip().replace("\\", "/") for f in files]}
+
+
+def _fact_path(slug):
+    return os.path.join(_lib.root(), "docs", "development", slug, "repro.json")
+
+
+def _fact_fresh(slug, req):
+    """A valid red-fact for the SAME declaration -> skip the re-run (idempotent
+    Stop). Any mismatch (test edited, different test_id) means re-produce."""
+    try:
+        with open(_fact_path(slug), "r", encoding="utf-8") as handle:
+            fact = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return False
+    if fact.get("result") != "red" or fact.get("test_id") != req["test_id"]:
+        return False
+    tree = fact.get("tree")
+    if not isinstance(tree, dict) or set(tree) != set(req["test_files"]):
+        return False
+    for rel, digest in tree.items():
+        # I1: an "absent" digest is never fresh -- force re-produce (which,
+        # if the file is still genuinely absent, writes an "error" fact
+        # instead of idempotently reusing a stale ghost red-fact forever).
+        if digest == "absent":
+            return False
+        current = _lib.file_sha256(
+            os.path.join(_lib.root(), *rel.split("/"))) or "absent"
+        if current != digest:
+            return False
+    return True
+
+
+def _write_fact(slug, fact):
+    out = _fact_path(slug)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(fact, handle, ensure_ascii=False, indent=2)
+
+
+def produce_for(slug, req, cmd_template, timeout):
+    tree = {rel: (_lib.file_sha256(os.path.join(_lib.root(), *rel.split("/")))
+                  or "absent")
+            for rel in req["test_files"]}
+    # I1 (final-review fix): a declared test_files entry that does not exist
+    # on disk can never encode the bug. Left unchecked, an "absent" digest in
+    # the tree matched "absent" == "absent" forever (the red_fact predicate's
+    # stale check), so a nonexistent declared file combined with a nonzero
+    # exit from the (probably unrelated) command minted a permanent ghost
+    # red-fact. Catch it BEFORE running anything: no command execution, an
+    # explicit "error" result naming the missing file(s), distinct exit_code
+    # (-3, distinguishing from -1 "could not run" and -2 "timed out").
+    missing = [rel for rel, digest in tree.items() if digest == "absent"]
+    if missing:
+        fact = {"result": "error", "test_id": req["test_id"], "exit_code": -3,
+                "tree": tree, "note": (
+                    "declared test_files missing on disk: %s" % ", ".join(missing))}
+        _write_fact(slug, fact)
+        return fact
+    cmd = cmd_template.replace("{test_id}", req["test_id"])
+    rc, tail = _lib.run_command(cmd, timeout)
+    if rc == 0:
+        result = "not-red"
+        note = ("declared test PASSED on the current tree - it does not "
+                "encode the bug; write a test that fails")
+    elif rc == -1:
+        result, note = "error", "single test command could not run: %s" % tail
+    elif rc == -2:
+        result, note = "error", "single test command timed out after %ss" % timeout
+    elif rc > 0:
+        result, note = "red", "exit %s" % rc
+    else:
+        # signal-killed / abnormal termination is NOT evidence the test
+        # encodes the bug - a false red-fact here would unlock implement
+        result, note = "error", "abnormal termination (rc %s): %s" % (rc, tail)
+    fact = {"result": result, "test_id": req["test_id"], "exit_code": rc,
+            "tree": tree, "note": note}
+    _write_fact(slug, fact)
+    return fact
+
+
+def run(event):
+    if event.get("hook_event_name") != "Stop":
+        return {"decision": "allow"}
+    qg = _lib.load_quality_gates()
+    test_cfg = qg.get("test") if isinstance(qg.get("test"), dict) else {}
+    cmd_template = (test_cfg.get("single_command") or "").strip()
+    timeout = test_cfg.get("timeout_seconds", 600)
+    timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
+    timeout = min(int(timeout), REPRO_TIMEOUT_CEILING)
+    for slug in _active_bug_slugs():
+        if _stage._bug_exception(slug):
+            continue  # human-approved substitute: nothing to produce
+        req = _declared(slug)
+        if not req:
+            continue  # no declaration yet -> nothing to run (clean repro turn)
+        if _fact_fresh(slug, req):
+            continue
+        if not cmd_template:
+            _write_fact(slug, {
+                "result": "error", "test_id": req["test_id"], "exit_code": -1,
+                "tree": {}, "note": (
+                    "test.single_command is not configured in "
+                    ".gigacode/quality-gates.json; a targeted test run is "
+                    "required to record the red-fact - implement stays locked "
+                    "until a human sets it")})
+            continue
+        produce_for(slug, req, cmd_template, timeout)
+    return {"decision": "allow"}
+
+
+def main():
+    event = _lib.stdin_event()
+    if event is None:
+        _lib.emit({"decision": "allow"})
+        return
+    _lib.emit(run(event))
+
+
+if __name__ == "__main__":
+    main()

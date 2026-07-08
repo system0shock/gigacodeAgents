@@ -41,6 +41,34 @@ def _concrete(glob, slug):
                 .replace("openspec/changes/*/", "openspec/changes/%s/" % slug))
 
 
+def _implement_stage(stages):
+    """The stage with id == 'implement', or None (fail-closed signal to the
+    caller — stages.json is broken/missing this stage)."""
+    for st in stages:
+        if st.get("id") == "implement":
+            return st
+    return None
+
+
+def _implement_unmet(impl_st, slug, cfg):
+    """(unmet_labels, error) for the implement stage's FULL entry_requires
+    (I3 final-review fix): evaluate stage_entry_requires(impl_st, slug), not
+    a hardcoded {"type": "red_fact"} predicate — that hardcoding is why a
+    Tier 1 bug's diagnosis.md requirement (entry_requires_overrides) was never
+    enforced. For Tier 0 this evaluates exactly [red_fact], same as before.
+    A ValueError from the predicate walk fails closed: returns ([], the
+    exception) so the caller blocks naming the slug."""
+    try:
+        unmet = []
+        for pred in _stage.stage_entry_requires(impl_st, slug):
+            ok, label = _stage.predicate_holds(pred, slug, cfg)
+            if not ok:
+                unmet.append(label)
+        return unmet, None
+    except ValueError as exc:
+        return [], exc
+
+
 def _approved_contract_scope(slug, cfg):
     """(scope_globs, approved): the contract's scope if it is COMPLETE and
     human-approved (approval:contract), else ([], False)."""
@@ -85,8 +113,10 @@ def _stop_invariant():
                 for g in st.get("writes", []))
             if not present:
                 continue
+            if not _stage.stage_applies(st, slug):
+                continue
             try:
-                for pred in st.get("entry_requires", []):
+                for pred in _stage.stage_entry_requires(st, slug):
                     ok, label = _stage.predicate_holds(pred, slug, cfg)
                     if not ok:
                         bad.append("артефакт стадии '%s' (%s) есть, но НЕ выполнено %s"
@@ -117,11 +147,104 @@ def _stop_invariant():
             oos = [p for p in changed if not _lib.matches_globs(p, union)]
             if oos:
                 bad.append("код вне scope контракта: " + ", ".join(oos[:4]))
+        # Spec 2026-07-05 §3.3/§3.7: bug Tier 0/1 red-evidence + Tier 0 cap.
+        # Demanded only once production code HAS changed (the fix started) —
+        # a clean repro-stage turn ends without it (P-A: never demand a
+        # stage-locked artifact early). Test-only diffs ARE the repro work.
+        test_globs = _lib.load_quality_gates().get("test_globs") or []
+        prod = [p for p in changed if not _lib.matches_globs(p, test_globs)]
+        impl_st = _implement_stage(stages)
+        for slug in sorted(active):
+            ttype, tier = _stage.flow_profile(slug)
+            if ttype != "bug" or tier is None or tier > 1:
+                continue
+            if prod:
+                # I3 (final-review fix): evaluate the FULL implement
+                # entry_requires (red_fact +, for Tier 1, file_exists
+                # diagnosis.md via entry_requires_overrides) — not a
+                # hardcoded red_fact-only predicate, which let a Tier 1 bug
+                # reach delivery without diagnosis.md ever being checked.
+                if impl_st is None:
+                    bad.append(
+                        "RED-ЭВИДЕНС: 'implement' стадия отсутствует в "
+                        "stages.json для bug-задачи '%s' — конфигурация "
+                        "сломана, почини stages.json" % slug)
+                else:
+                    unmet, err = _implement_unmet(impl_st, slug, cfg)
+                    if err is not None:
+                        bad.append(
+                            "RED-ЭВИДЕНС: предикат implement сломан для '%s': "
+                            "%s" % (slug, err))
+                    elif unmet:
+                        bad.append(
+                            "RED-ЭВИДЕНС: изменён прод-код (%d файлов) для "
+                            "bug-задачи '%s' без выполнения условий implement "
+                            "(%s). Сначала падающий регрессионный тест: напиши "
+                            "тест, задекларируй его в "
+                            "docs/development/%s/repro-request.json и ЗАВЕРШИ "
+                            "ХОД — машина запишет repro.json; для Tier 1 также "
+                            "нужен diagnosis.md (RCA: причинность, почему код "
+                            "неверен, что не должно сломаться); либо человек "
+                            "подтверждает exception-код в intake. "
+                            "Преждевременный фикс откати (git checkout -- "
+                            "<files>)"
+                            % (len(prod), slug, ", ".join(unmet), slug))
+            cap = doc.get("bug_tier0_max_files", 5)
+            if tier == 0 and isinstance(cap, int) and cap > 0 and len(prod) > cap:
+                bad.append(
+                    "ЛИМИТ TIER 0: %d изменённых прод-файлов > %d. Фикс больше "
+                    "заявленного тира — подними тир правкой intake.json "
+                    "(root_cause_status: hypothesis + diagnosis.md для Tier 1, "
+                    "или behavior_change: true для Tier 2); правка intake "
+                    "перевзведёт intake-чекпоинт (подтвердит человек)"
+                    % (len(prod), cap))
     if bad:
         return {"decision": "block", "reason": (
             "Stop: порядок флоу нарушен (возможна запись мимо стопов, напр. через "
             "shell): " + " | ".join(bad[:4]) + ". Приведи стадии/одобрения в "
             "порядок или удали преждевременные артефакты. " + ESCAPE)}
+    return {"decision": "allow"}
+
+
+def _red_guard(path, doc, cfg):
+    """Early feedback twin of the Stop-invariant red-evidence rule: a
+    PRODUCTION-code write while an active bug Tier 0/1 slug has unmet
+    implement entry_requires is blocked with the repro/diagnosis steer.
+    Channel-independent truth stays in _stop_invariant; this is the
+    fast-feedback layer. I3 (final-review fix): evaluates the FULL implement
+    entry_requires (see _implement_unmet), not a hardcoded red_fact-only
+    predicate — so a Tier 1 write is blocked until diagnosis.md exists too."""
+    if not path.endswith(_lib.CODE_SUFFIXES):
+        return {"decision": "allow"}
+    if path.startswith(("openspec/", "docs/", ".gigacode/")):
+        return {"decision": "allow"}
+    if _lib.matches_globs(path, _lib.load_quality_gates().get("test_globs") or []):
+        return {"decision": "allow"}  # test writes are the repro stage's work
+    stages = doc.get("stages", [])
+    impl_st = _implement_stage(stages)
+    for slug in sorted(_stage.active_slugs()):
+        ttype, tier = _stage.flow_profile(slug)
+        if ttype != "bug" or tier is None or tier > 1:
+            continue
+        if impl_st is None:
+            return {"decision": "block", "reason": (
+                "СТРУКТУРНАЯ ОСТАНОВКА (bug-флоу). 'implement' стадия "
+                "отсутствует в stages.json для '%s' — конфигурация сломана. "
+                "%s" % (slug, ESCAPE))}
+        unmet, err = _implement_unmet(impl_st, slug, cfg)
+        if err is not None:
+            return {"decision": "block", "reason": (
+                "СТРУКТУРНАЯ ОСТАНОВКА (bug-флоу). Предикат implement сломан "
+                "для '%s': %s. %s" % (slug, err, ESCAPE))}
+        if unmet:
+            return {"decision": "block", "reason": (
+                "СТРУКТУРНАЯ ОСТАНОВКА (bug-флоу). Прод-код заблокирован до "
+                "выполнения условий implement (%s): сначала ПАДАЮЩИЙ "
+                "регрессионный тест. Напиши тест (тест-файлы разрешены), "
+                "задекларируй его в docs/development/%s/repro-request.json и "
+                "ЗАВЕРШИ ХОД — машина запустит его и запишет repro.json; для "
+                "Tier 1 также нужен diagnosis.md. %s"
+                % (", ".join(unmet), slug, ESCAPE))}
     return {"decision": "allow"}
 
 
@@ -147,9 +270,10 @@ def run(event):
     machine_owned = doc.get("machine_owned", [])
     if machine_owned and _lib.matches_globs(path, machine_owned):
         return {"decision": "block", "reason": (
-            "'%s' — машинно-производимый артефакт (его пишет gate_verdict в "
-            "процессе роутера из реальных тестов). Агент его не пишет: result "
-            "нельзя проставить вручную. %s" % (path, ESCAPE))}
+            "'%s' — машинно-производимый артефакт (его пишет машинный гейт "
+            "(gate_verdict / gate_repro) в процессе роутера из реальных "
+            "прогонов). Агент его не пишет: result нельзя проставить "
+            "вручную. %s" % (path, ESCAPE))}
     # Frozen-after-approval (WI-8/P6): once a stage artifact has been approved
     # (its scope confirmed), the agent cannot edit it — an amend must go through
     # a fresh human re-approval. Otherwise the agent could widen contract.scope
@@ -171,17 +295,17 @@ def run(event):
                     % (path, appr, fslug, appr, appr, fslug, ESCAPE))}
     stages = doc["stages"]
     cfg = _stage.cfg_from_doc(doc)
-    st = _stage.target_stage(path, stages)
-    if not st:
-        return {"decision": "allow"}  # not a governed artifact (journal, notes, src)
     slug = _stage.slug_from_path(path)
+    st = _stage.target_stage(path, stages, slug or None)
+    if not st:
+        return _red_guard(path, doc, cfg)
     if not slug:
         return {"decision": "block", "reason": (
             "Stage-governed write '%s' without a resolvable task slug. %s"
             % (path, ESCAPE))}
     unmet = []
     try:
-        for pred in st.get("entry_requires", []):
+        for pred in _stage.stage_entry_requires(st, slug):
             ok, label = _stage.predicate_holds(pred, slug, cfg)
             if not ok:
                 unmet.append(label)

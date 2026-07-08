@@ -1,5 +1,5 @@
 {
-  "task_type": "feature",
+  "task_type": "",
   "mode": "plan-only",
   "slug": "<task-slug>",
   "scope_intent": "",
@@ -8,6 +8,15 @@
   "expected": null,
   "actual": null,
   "severity": null,
+  "expected_basis": null,
+  "expected_ref": null,
+  "behavior_change": null,
+  "root_cause": null,
+  "root_cause_status": null,
+  "repro_status": null,
+  "exception": null,
+  "scope_globs": [],
+  "modules": [],
   "constraints": [],
   "missing_inputs": [],
   "understanding": ""

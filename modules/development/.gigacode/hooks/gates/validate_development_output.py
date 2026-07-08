@@ -77,10 +77,21 @@ def _verdict_pass(slug):
         return False
 
 
+def _prod_changed():
+    """Changed code minus test files (quality-gates test_globs): for a bug
+    Tier 0/1 slug the repro-stage turn changes ONLY tests, and that turn owes
+    no journal/verification yet — the fix does not exist (P-A: never demand a
+    stage-locked artifact early). Production changes keep the full demand."""
+    test_globs = _lib.load_quality_gates().get("test_globs") or []
+    return [p for p in _lib.changed_code_files()
+            if not _lib.matches_globs(p, test_globs)]
+
+
 def run(event):
     message = last_message(event)
     task_dirs = discovered_task_dirs()
     code_changed = bool(_lib.changed_code_files())
+    prod_changed = bool(_prod_changed())
 
     # Trigger off disk/working tree, not the message.
     if not task_dirs and not code_changed:
@@ -94,9 +105,12 @@ def run(event):
     claims_pass = "passed" in message.lower()
     for task_dir in task_dirs:
         slug = os.path.basename(task_dir)
+        ttype, tier = _stage.flow_profile(slug)
+        bug_light = ttype == "bug" and tier is not None and tier <= 1
+        effective_code_changed = prod_changed if bug_light else code_changed
         # Stage-progressive requirement set (see module docstring).
         required = []
-        if code_changed:
+        if effective_code_changed:
             required += ["journal.md", "verification.md"]
         elif claims_pass:
             required.append("verification.md")  # a "passed" claim needs proof
@@ -121,7 +135,7 @@ def run(event):
         if "verification.md" in required:
             verification = read_file(os.path.join(task_dir, "verification.md")).lower()
             if "command" not in verification and "exit" not in verification:
-                trigger = ("изменён production-код" if code_changed
+                trigger = ("изменён production-код" if effective_code_changed
                            else "сообщение заявляет passing checks")
                 return {"decision": "block", "reason": (
                     f"{trigger.capitalize()}, но в "

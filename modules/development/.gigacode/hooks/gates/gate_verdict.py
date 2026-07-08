@@ -30,6 +30,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 VERDICT_TIMEOUT_CEILING = 620  # below the 630s Stop hook timeout (as gate_build)
 
@@ -162,6 +163,26 @@ def compute_risk(slug, event):
     }
 
 
+def _flow(slug):
+    ttype, tier = _stage.flow_profile(slug)
+    exc = _stage._bug_exception(slug) if ttype == "bug" else ""
+    return {"task_type": ttype or None, "tier": tier, "exception": exc or None}
+
+
+def _verify_ready(slug):
+    """A verdict is produced at/after verify: for the feature flow (and bug
+    Tier 2) that is the openspec change (tasks.md, as before); a bug Tier 0/1
+    slug is ALWAYS verify-ready — run() already requires changed code before
+    producing, and a fail verdict naming the real blocker (red suite at repro
+    stage, missing red-fact after a premature fix) beats a silently absent
+    verdict (spec §3.4; same philosophy as the explicit no-test-command fail)."""
+    if os.path.isfile(os.path.join(_lib.root(), "openspec", "changes", slug,
+                                   "tasks.md")):
+        return True
+    ttype, tier = _stage.flow_profile(slug)
+    return ttype == "bug" and tier is not None and tier <= 1
+
+
 def _write_verdict(slug, verdict):
     out = os.path.join(_lib.root(), "docs", "development", slug, "verdict.json")
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -180,7 +201,31 @@ def produce_for(slug, test_cmd, timeout, event):
         result, findings = "fail", ["test command timed out after %ss" % timeout]
     else:
         result, findings = "fail", ["test command failed (exit %s):\n%s" % (rc, tail)]
+    flow = _flow(slug)
+    if (result == "pass" and flow["task_type"] == "bug"
+            and flow["tier"] is not None and flow["tier"] <= 1
+            and not flow["exception"]):
+        # A broken stages.json must not escape produce_for: the Stop route is
+        # not safety_critical, so an exception here would fail OPEN (allow)
+        # and silently skip verdict production for every remaining slug. Fail
+        # closed per slug instead: an unresolvable red-fact check is a fail
+        # verdict naming the config problem (same pattern as no-test-command).
+        try:
+            doc = _stage.load_doc()
+            ok, label = _stage.predicate_holds(
+                {"type": "red_fact",
+                 "artifact": "docs/development/<slug>/repro.json"},
+                slug, _stage.cfg_from_doc(doc))
+        except (OSError, ValueError) as exc:  # JSONDecodeError is a ValueError
+            ok, label = False, "red_fact:config-error (%s)" % exc
+        if not ok:
+            result = "fail"
+            findings = findings + [
+                "red-fact невалиден (%s): для bug-задачи вердикт pass требует "
+                "целый red-факт — заявленный регрессионный тест должен "
+                "существовать в тех же байтах, что падал до фикса" % label]
     verdict = {"stage": "verify", "result": result, "tree": _lib.code_tree(),
+               "flow": flow,
                "risk": compute_risk(slug, event), "findings": findings}
     _write_verdict(slug, verdict)
     return verdict
@@ -197,10 +242,10 @@ def run(event):
         # (only once a change exists) so the delivery stop names the real
         # blocker instead of silently never opening.
         for slug in _active_slugs():
-            tasks = os.path.join(_lib.root(), "openspec", "changes", slug, "tasks.md")
-            if os.path.isfile(tasks):
+            if _verify_ready(slug):
                 _write_verdict(slug, {
                     "stage": "verify", "result": "fail",
+                    "flow": _flow(slug),
                     "risk": compute_risk(slug, event),
                     "findings": ["test.command is not configured in "
                                  ".gigacode/quality-gates.json; a real test command "
@@ -219,9 +264,9 @@ def run(event):
     if not _lib.changed_code_files():
         return {"decision": "allow"}
     for slug in _active_slugs():
-        # produce a verdict only once an openspec change exists (at/after verify)
-        tasks = os.path.join(_lib.root(), "openspec", "changes", slug, "tasks.md")
-        if os.path.isfile(tasks):
+        # produce a verdict only once verify-ready (openspec tasks.md, or a bug
+        # Tier 0/1 slug which has no openspec change but is still verify-ready)
+        if _verify_ready(slug):
             produce_for(slug, test_cmd, timeout, event)
     return {"decision": "allow"}
 
