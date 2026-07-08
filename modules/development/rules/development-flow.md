@@ -41,8 +41,10 @@ Implementation invariants:
 1. `intake` — `docs/development/<slug>/intake.json` + OpenSpec `proposal.md`
    (+ спек-дельты, id change = slug задачи) → человек:
    `python .gigacode/hooks/confirm.py intake <slug>`.
-2. `contract` — заморозка scope в `contract.json` + OpenSpec `design.md` +
-   `tasks.md` (доведи до `openspec validate <slug> --strict`) → человек:
+2. `contract` — заморозка scope в `contract.json` + OpenSpec `tasks.md`
+   (всегда) + `design.md` (только если есть реальное решение/trade-off/риск
+   — иначе openspec его не требует для apply, не создавай пустой ради
+   галочки) (доведи до `openspec validate <slug> --strict`) → человек:
    `confirm.py contract <slug>`.
 3. `repro` (только bug, Tier 0/1) — падающий регрессионный тест →
    декларация в `repro-request.json`; машина пишет red-факт в `repro.json`.

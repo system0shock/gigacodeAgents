@@ -12,8 +12,10 @@ Use the `openspec-propose` skill. Вход: текст после `/opsx:propose
    из описания — только когда dev-flow задача не активна.
 1. Скилл двухфазный: на intake — только proposal.md + spec-дельты, затем
    ЗАВЕРШИ ХОД (человек: `confirm.py intake <slug>`). На contract (после
-   подтверждения intake) — design.md (+ `## Test approach`) + tasks.md,
-   затем снова ЗАВЕРШИ ХОД (человек: `confirm.py contract <slug>`).
+   подтверждения intake) — tasks.md (всегда) + design.md (+ `## Test
+   approach`), только если есть реальное решение/trade-off/риск (иначе
+   openspec его не требует для apply — не создавай пустой design.md ради
+   галочки), затем снова ЗАВЕРШИ ХОД (человек: `confirm.py contract <slug>`).
 2. Финал каждой фазы: `openspec validate "<name>" --strict` зелёный на уже
    написанном (design/tasks на intake — ожидаемо ещё нет).
 """
