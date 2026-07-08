@@ -579,6 +579,50 @@ def main():
         out = gate2.run(write_event("src/test/java/CartRegressionTest.java"))
         check("pre_test_allow", out["decision"] == "allow", out.get("reason", ""))
 
+    # T4h (I3) reviewer's Probe D: tier1 slug (root_cause_status: hypothesis),
+    # prod code changed, VALID red-fact, but NO diagnosis.md -> Stop blocks.
+    # stages.json's implement entry_requires_overrides lists BOTH red_fact and
+    # file_exists:diagnosis.md for tier1; the RED-ЭВИДЕНС block must evaluate
+    # the full list (not just the hardcoded red_fact predicate) to catch this.
+    files_t1_no_diag = dict(files_red)
+    files_t1_no_diag["docs/development/b0/intake.json"] = json.dumps(
+        dict(BUG_INTAKE_OK, root_cause_status="hypothesis"))
+    with root_at(make_root(STAGES_FULL_BUG, files=files_t1_no_diag,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/main/java/cart/CartService.java"], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_tier1_no_diagnosis_block",
+              out["decision"] == "block" and "diagnosis.md" in out["reason"],
+              out.get("reason", ""))
+
+    # T4i (I3) same tier1 slug WITH diagnosis.md -> Stop allows.
+    files_t1_diag = dict(files_t1_no_diag)
+    files_t1_diag["docs/development/b0/diagnosis.md"] = "# RCA\n"
+    with root_at(make_root(STAGES_FULL_BUG, files=files_t1_diag,
+                           approvals=[("intake", "b0"), ("contract", "b0")])):
+        patch_git(gate, ["src/main/java/cart/CartService.java"], ["b0"])
+        out = gate.run({"hook_event_name": "Stop"})
+        check("stop_tier1_with_diagnosis_allow", out["decision"] == "allow",
+              out.get("reason", ""))
+
+    # T4j (I3) same pair through _red_guard (PreToolUse production write).
+    gate3 = load_gate("gate_stage_order")
+    tmp = make_root(STAGES_FULL_BUG, files=files_t1_no_diag,
+                    approvals=[("intake", "b0"), ("contract", "b0")])
+    with root_at(tmp):
+        gate3._stage.active_slugs = lambda: {"b0"}
+        out = gate3.run(write_event("src/main/java/cart/OtherFile.java"))
+        check("red_guard_tier1_no_diagnosis_block",
+              out["decision"] == "block" and "diagnosis.md" in out.get("reason", ""),
+              out.get("reason", ""))
+    tmp = make_root(STAGES_FULL_BUG, files=files_t1_diag,
+                    approvals=[("intake", "b0"), ("contract", "b0")])
+    with root_at(tmp):
+        gate3._stage.active_slugs = lambda: {"b0"}
+        out = gate3.run(write_event("src/main/java/cart/OtherFile.java"))
+        check("red_guard_tier1_with_diagnosis_allow", out["decision"] == "allow",
+              out.get("reason", ""))
+
     # T4g vdo: bug tier0, TEST-ONLY diff -> allow (repro-stage turn owes nothing)
     vdo = load_gate("validate_development_output")
     tmp = make_root(STAGES_FULL_BUG, files=dict(BUG_FILES_APPROVED, **{
