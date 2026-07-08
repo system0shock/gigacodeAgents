@@ -1,7 +1,7 @@
 {
   "version": 1,
   "intake_required": {
-    "feature": ["scope_intent", "acceptance", "understanding"],
+    "feature": [],
     "bug": ["repro", "expected", "actual", "severity", "understanding",
             "expected_basis", "expected_ref", "behavior_change",
             "root_cause", "root_cause_status", "repro_status",
@@ -10,44 +10,43 @@
   "contract_required": ["scope_globs", "modules"],
   "machine_owned": [
     "docs/development/*/verdict.json",
-    "docs/development/*/repro.json"
+    "docs/development/*/repro.json",
+    "docs/development/*/apply-ready.json"
   ],
   "bug_tier0_max_files": 5,
   "frozen_after": [
-    {"glob": "docs/development/*/contract.json", "approval": "contract"}
+    {"glob": "docs/development/*/contract.json", "approval": "contract"},
+    {"glob": "openspec/changes/*/proposal.md", "approval": "intake"},
+    {"glob": "openspec/changes/*/design.md", "approval": "contract"},
+    {"glob": "openspec/changes/*/tasks.md", "approval": "contract"}
   ],
   "stages": [
     {
       "id": "intake",
       "order": 0,
-      "writes": ["docs/development/*/intake.json"],
+      "writes": [
+        "docs/development/*/intake.json",
+        "openspec/changes/*/proposal.md",
+        "openspec/changes/*/specs/**"
+      ],
       "entry_requires": []
     },
     {
       "id": "contract",
       "order": 1,
-      "writes": ["docs/development/*/contract.json"],
+      "writes": [
+        "docs/development/*/contract.json",
+        "openspec/changes/*/design.md",
+        "openspec/changes/*/tasks.md"
+      ],
       "entry_requires": [
         {"type": "intake_complete"},
         {"type": "approval", "stage": "intake"}
       ]
     },
     {
-      "id": "plan",
-      "order": 2,
-      "writes": [
-        "openspec/changes/*/proposal.md",
-        "openspec/changes/*/design.md",
-        "openspec/changes/*/tasks.md"
-      ],
-      "entry_requires": [
-        {"type": "contract_complete"},
-        {"type": "approval", "stage": "contract"}
-      ]
-    },
-    {
       "id": "repro",
-      "order": 3,
+      "order": 2,
       "when": {"task_type": ["bug"], "tier_max": 1},
       "writes": [
         "docs/development/*/repro-request.json",
@@ -60,10 +59,10 @@
     },
     {
       "id": "implement",
-      "order": 4,
+      "order": 3,
       "writes": [],
       "entry_requires": [
-        {"type": "file_exists", "artifact": "openspec/changes/<slug>/tasks.md"}
+        {"type": "approval", "stage": "contract"}
       ],
       "entry_requires_overrides": [
         {
@@ -83,7 +82,7 @@
     },
     {
       "id": "delivery",
-      "order": 5,
+      "order": 4,
       "writes": ["docs/development/*/pr-summary.md"],
       "entry_requires": [
         {"type": "verdict_pass", "artifact": "docs/development/<slug>/verdict.json"}

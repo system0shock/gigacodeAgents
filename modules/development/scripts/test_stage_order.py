@@ -460,52 +460,120 @@ def test_matrix():
               ["decision"] == "allow")
 
 
-def test_live_stages_deferral():
-    """Lock the v1 decision: the SHIPPED stages.json defers plan->contract and
-    keeps the contract<-approval:intake human-stop."""
+def _load_live_stages():
     with open(os.path.join(ROOT, ".gigacode", "stages.json"), encoding="utf-8") as h:
-        data = json.load(h)
+        return json.load(h)
+
+
+def test_openspec_repartition():
+    """Task 1 (openspec phased checkpoints): proposal.md moves onto intake
+    (entry_requires: [] — authoring the proposal needs no prior approval);
+    design.md/tasks.md move onto contract, gated by the SAME approval:intake
+    that already guards contract.json. Exercised against the LIVE stages.json
+    so the actual shipped predicate wiring is proven, not just a synthetic
+    fixture."""
+    g = load_gate("gate_stage_order")
+    live = _load_live_stages()
+    design = "openspec/changes/card/design.md"
+    proposal = "openspec/changes/card/proposal.md"
+
+    # design.md (now owned by contract) without approval:intake -> block
+    check("design_no_intake_approval_block",
+          decide(g, design, stages_obj=live,
+                 files=_intake_file("card", {"task_type": "feature"})) == "block")
+
+    # design.md WITH approval:intake (intake.json filled + approved) -> allow
+    check("design_with_intake_approval_allow",
+          decide(g, design, stages_obj=live,
+                 files=_intake_file("card", {"task_type": "feature"}),
+                 approvals=[("intake", "card")]) == "allow")
+
+    # proposal.md (now owned by intake, entry_requires: []) -> allow, no
+    # approvals/artifacts needed at all (was gated behind approval:contract
+    # on the now-removed plan stage).
+    check("proposal_on_intake_allow",
+          decide(g, proposal, stages_obj=live) == "allow")
+
+
+def test_live_stages_repartition():
+    """Lock the Task-1 decision: the SHIPPED stages.json drops the dedicated
+    `plan` stage; its openspec globs are re-partitioned across intake
+    (proposal.md) and contract (design.md/tasks.md), each gated by that
+    stage's own entry_requires. Supersedes the old plan<-contract deferral
+    lock (test_live_stages_deferral)."""
+    data = _load_live_stages()
     by_id = {s["id"]: s for s in data["stages"]}
-    # WI-7: plan->contract is no longer deferred — the openspec proposal requires a
-    # substantive, human-approved contract (scope freeze).
-    plan_reqs = by_id["plan"]["entry_requires"]
-    check("live_plan_requires_contract_complete",
-          any(p.get("type") == "contract_complete" for p in plan_reqs), plan_reqs)
-    check("live_plan_requires_contract_approval",
-          {"type": "approval", "stage": "contract"} in plan_reqs, plan_reqs)
+    check("live_plan_stage_dropped", "plan" not in by_id, sorted(by_id))
+
+    intake_writes = by_id["intake"]["writes"]
+    check("live_proposal_on_intake",
+          "openspec/changes/*/proposal.md" in intake_writes, intake_writes)
+    check("live_intake_entry_requires_empty",
+          by_id["intake"]["entry_requires"] == [], by_id["intake"]["entry_requires"])
+
+    contract_writes = by_id["contract"]["writes"]
+    check("live_design_on_contract",
+          "openspec/changes/*/design.md" in contract_writes, contract_writes)
+    check("live_tasks_on_contract",
+          "openspec/changes/*/tasks.md" in contract_writes, contract_writes)
+    check("live_contract_requires_intake_approval",
+          {"type": "approval", "stage": "intake"} in by_id["contract"]["entry_requires"])
+    check("live_contract_requires_intake_complete",
+          any(p.get("type") == "intake_complete"
+              for p in by_id["contract"]["entry_requires"]))
     check("live_contract_required_fields",
           isinstance(data.get("contract_required"), list) and data["contract_required"],
           data.get("contract_required"))
-    # WI-8: the live contract artifact is frozen after approval:contract.
+
+    # WI-8: the contract artifact AND the openspec authoring artifacts it now
+    # governs are all frozen after their owning approval.
+    frozen = {(r.get("glob"), r.get("approval")) for r in data.get("frozen_after", [])}
     check("live_contract_frozen_after_approval",
-          any("contract.json" in r.get("glob", "") and r.get("approval") == "contract"
-              for r in data.get("frozen_after", [])),
-          data.get("frozen_after"))
-    check("live_contract_requires_intake_approval",
-          {"type": "approval", "stage": "intake"} in by_id["contract"]["entry_requires"])
+          ("docs/development/*/contract.json", "contract") in frozen, frozen)
+    check("live_proposal_frozen_after_intake",
+          ("openspec/changes/*/proposal.md", "intake") in frozen, frozen)
+    check("live_design_frozen_after_contract",
+          ("openspec/changes/*/design.md", "contract") in frozen, frozen)
+    check("live_tasks_frozen_after_contract",
+          ("openspec/changes/*/tasks.md", "contract") in frozen, frozen)
+
     check("live_delivery_requires_verdict_pass",
           any(p.get("type") == "verdict_pass"
               for p in by_id["delivery"]["entry_requires"]))
-    # WI-11: verdict.json is machine-owned (agent writes blocked); the verify
-    # stage no longer governs an agent-written artifact (gate_verdict produces it).
+    # WI-11: verdict.json/repro.json stay machine-owned; apply-ready.json joins
+    # them (materialization gate itself is a later task in this track).
     g = load_gate("gate_stage_order")
     check("live_verdict_machine_owned",
           any("verdict.json" in glob for glob in data.get("machine_owned", [])),
+          data.get("machine_owned"))
+    check("live_repro_machine_owned",
+          any("repro.json" in glob for glob in data.get("machine_owned", [])),
+          data.get("machine_owned"))
+    check("live_apply_ready_machine_owned",
+          any("apply-ready.json" in glob for glob in data.get("machine_owned", [])),
           data.get("machine_owned"))
     check("live_verdict_agent_write_blocked",
           g.run({"hook_event_name": "PreToolUse", "tool_name": "Edit",
                  "tool_input": {"file_path": "docs/development/x/verdict.json"}})["decision"]
           == "block")
-    # WI-20: the live contract stage gates on intake completeness, and the
-    # required-field map covers both task types.
-    check("live_contract_requires_intake_complete",
-          any(p.get("type") == "intake_complete"
-              for p in by_id["contract"]["entry_requires"]))
+
+    # WI-20/Task-1: feature's intake-required prose moved to proposal.md, so
+    # intake_required.feature is now empty (task_type alone still resolves a
+    # required set / fail-closed on unknown types); bug's triage fields stay.
     req = data.get("intake_required", {})
-    check("live_intake_required_feature",
-          isinstance(req.get("feature"), list) and req["feature"], req)
+    check("live_intake_required_feature_empty",
+          req.get("feature") == [], req)
     check("live_intake_required_bug",
           isinstance(req.get("bug"), list) and req["bug"], req)
+
+    # implement now enters on approval:contract (tasks.md ownership moved off
+    # the removed plan stage); the bug-tier red-fact overrides are untouched.
+    check("live_implement_requires_contract_approval",
+          {"type": "approval", "stage": "contract"} in by_id["implement"]["entry_requires"],
+          by_id["implement"]["entry_requires"])
+    check("live_implement_overrides_preserved",
+          len(by_id["implement"].get("entry_requires_overrides", [])) == 2,
+          by_id["implement"].get("entry_requires_overrides"))
 
 
 def test_confirm_is_agent_blocked():
@@ -826,7 +894,8 @@ def main():
     test_frozen_after()
     test_machine_owned()
     test_stop_invariant()
-    test_live_stages_deferral()
+    test_openspec_repartition()
+    test_live_stages_repartition()
     test_confirm_is_agent_blocked()
     test_confirm_records_marker()
     test_write_approval_api()
