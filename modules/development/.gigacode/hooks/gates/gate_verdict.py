@@ -251,7 +251,7 @@ def run(event):
                     "stage": "verify", "result": "fail",
                     "flow": _flow(slug),
                     "risk": compute_risk(slug, event),
-                    "findings": ["test.command/reactor is not configured in "
+                    "findings": ["test.command is not configured (nor a reactor) in "
                                  ".gigacode/quality-gates.json; a real test "
                                  "command is required for a passing verdict - "
                                  "delivery stays closed until a human sets it"]})
