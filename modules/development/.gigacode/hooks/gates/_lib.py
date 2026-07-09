@@ -159,8 +159,10 @@ def resolve_test_selection(changed_paths, override=None):
     reactor_cmd_ok = isinstance(reactor, dict) and (reactor.get("command") or "").strip()
     # explicit override
     if override:
-        if override.strip().lower() == "all" or not reactor_cmd_ok:
-            return {**full, "note": "override=all" if override else ""}
+        if override.strip().lower() == "all":
+            return {**full, "note": "override=all"}
+        if not reactor_cmd_ok:
+            return {**full, "note": "override set but no reactor configured -> full"}
         names = [n.strip() for n in override.split(",") if n.strip()]
         coords, dropped = [], []
         for n in names:

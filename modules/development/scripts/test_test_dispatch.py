@@ -179,6 +179,15 @@ def test_resolve_no_test_command():
     check("resolve_none", sel["mode"] == "none" and sel["command"] is None, sel)
 
 
+def test_resolve_flat_command_no_reactor():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {"command": "mvn -q test"})  # NO reactor key
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["web/src/App.java"])
+    check("resolve_flat_no_reactor_full",
+          sel["mode"] == "full" and sel["command"] == "mvn -q test", sel)
+
+
 def main():
     test_run_command_env_injected()
     test_run_command_cwd_escape_rejected()
@@ -194,6 +203,7 @@ def main():
     test_resolve_override_all()
     test_resolve_override_list()
     test_resolve_no_test_command()
+    test_resolve_flat_command_no_reactor()
     print(f"\nAll {PASSED} dispatch checks passed")
 
 
