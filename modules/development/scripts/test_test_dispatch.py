@@ -126,6 +126,59 @@ def test_injected_keys_skips_nonstr_value():
           _lib.injected_env_keys(cfg) == ["GOOD"], _lib.injected_env_keys(cfg))
 
 
+def _write_qg(tmp, test_block):
+    d = os.path.join(tmp, ".gigacode")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "quality-gates.json"), "w", encoding="utf-8") as h:
+        json.dump({"test": test_block}, h)
+
+
+def test_resolve_paths_reactor():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {**_cfg()})
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["web/src/main/App.java"])
+    check("resolve_mode_reactor", sel["mode"] == "reactor", sel)
+    check("resolve_coord_web_and_core",
+          set(sel["coordinates"]) >= {":web"}, sel["coordinates"])
+    check("resolve_cmd_substituted", "{modules}" not in sel["command"], sel["command"])
+
+
+def test_resolve_unmapped_falls_back_to_full():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    block = {**_cfg(), "command": "mvn -q test"}
+    _write_qg(tmp, block)
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["unmapped/Thing.java"])
+    check("resolve_fallback_full", sel["mode"] == "full", sel)
+    check("resolve_fallback_cmd", sel["command"] == "mvn -q test", sel["command"])
+
+
+def test_resolve_override_all():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {**_cfg(), "command": "mvn -q test"})
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["web/src/App.java"], override="all")
+    check("resolve_override_all", sel["mode"] == "full", sel)
+
+
+def test_resolve_override_list():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {**_cfg(), "command": "mvn -q test"})
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["docs/x.md"], override="core")
+    check("resolve_override_list", sel["mode"] == "reactor"
+          and sel["coordinates"] == [":core"], sel)
+
+
+def test_resolve_no_test_command():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {})
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["web/src/App.java"])
+    check("resolve_none", sel["mode"] == "none" and sel["command"] is None, sel)
+
+
 def main():
     test_run_command_env_injected()
     test_run_command_cwd_escape_rejected()
@@ -136,6 +189,11 @@ def main():
     test_module_for_path_traversal_not_matched()
     test_module_for_path_dotdir_preserved()
     test_injected_keys_skips_nonstr_value()
+    test_resolve_paths_reactor()
+    test_resolve_unmapped_falls_back_to_full()
+    test_resolve_override_all()
+    test_resolve_override_list()
+    test_resolve_no_test_command()
     print(f"\nAll {PASSED} dispatch checks passed")
 
 

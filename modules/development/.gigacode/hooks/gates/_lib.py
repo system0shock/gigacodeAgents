@@ -116,6 +116,76 @@ def injected_env_keys(test_cfg, module_cfg=None):
     return sorted(keys)
 
 
+def _selected_coordinates(changed_paths, test_cfg):
+    """Map changed code paths to module coordinates, adding depends_on closure.
+    Returns (coordinates, ok). ok=False -> some code path mapped to no module
+    (caller falls back to a full run)."""
+    names, ok = [], True
+    for p in changed_paths:
+        m = module_for_path(p, test_cfg)
+        if m is None:
+            ok = False
+        elif m["name"] not in names:
+            names.append(m["name"])
+    # depends_on closure over the selected set (edges the reactor cannot see)
+    frontier = list(names)
+    while frontier:
+        cur = module_by_name(test_cfg, frontier.pop())
+        for dep in (cur.get("depends_on") or []) if cur else []:
+            if dep not in names and module_by_name(test_cfg, dep):
+                names.append(dep)
+                frontier.append(dep)
+    coords = [module_by_name(test_cfg, n)["coordinate"] for n in names
+              if module_by_name(test_cfg, n)]
+    return sorted(set(coords)), ok
+
+
+def _reactor_command(test_cfg, coordinates):
+    reactor = test_cfg.get("reactor") or {}
+    tmpl = (reactor.get("command") or "").strip()
+    return tmpl.replace("{modules}", ",".join(coordinates)) if tmpl else ""
+
+
+def resolve_test_selection(changed_paths, override=None):
+    test_cfg = test_config()
+    full_cmd = (test_cfg.get("command") or "").strip()
+    full = {"mode": "full", "coordinates": [], "command": full_cmd or None,
+            "cwd": ".", "env": build_test_env(test_cfg), "note": ""}
+    if not full_cmd and not test_cfg.get("reactor"):
+        return {**full, "mode": "none", "note": "test.command not configured"}
+    if override is None:
+        override = os.environ.get("GIGACODE_TEST_MODULES")
+    reactor = test_cfg.get("reactor")
+    reactor_cmd_ok = isinstance(reactor, dict) and (reactor.get("command") or "").strip()
+    # explicit override
+    if override:
+        if override.strip().lower() == "all" or not reactor_cmd_ok:
+            return {**full, "note": "override=all" if override else ""}
+        names = [n.strip() for n in override.split(",") if n.strip()]
+        coords, dropped = [], []
+        for n in names:
+            m = module_by_name(test_cfg, n)
+            (coords.append(m["coordinate"]) if m else dropped.append(n))
+        if dropped:
+            journal_skip("resolve_test_selection",
+                         "unknown override modules: %s" % ", ".join(dropped))
+        if not coords:
+            return {**full, "note": "override modules all unknown -> full"}
+        coords = sorted(set(coords))
+        return {"mode": "reactor", "coordinates": coords,
+                "command": _reactor_command(test_cfg, coords), "cwd": ".",
+                "env": build_test_env(test_cfg), "note": "override"}
+    # path-based dispatch
+    if not reactor_cmd_ok:
+        return full
+    coords, ok = _selected_coordinates(changed_paths, test_cfg)
+    if not ok or not coords:
+        return {**full, "note": "unmapped code changed -> full run"}
+    return {"mode": "reactor", "coordinates": coords,
+            "command": _reactor_command(test_cfg, coords), "cwd": ".",
+            "env": build_test_env(test_cfg), "note": "affected+dependents"}
+
+
 def load_router_config():
     """router.config.json as a dict ({} on any trouble) — for gates that need
     router-level knobs (stop_block_budget) without hardcoding defaults twice."""
