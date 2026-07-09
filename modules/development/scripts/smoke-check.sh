@@ -183,6 +183,8 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_projection.py
 "$python_cmd" scripts/test_observer.py
 "$python_cmd" scripts/test_module_map.py
+"$python_cmd" scripts/test_test_dispatch.py
+"$python_cmd" scripts/test_preflight.py
 
 # gate_stage_order: a contract-stage write without the intake approval is a hard
 # stop (direct gate call, mirrors the git_guard block cases above).
