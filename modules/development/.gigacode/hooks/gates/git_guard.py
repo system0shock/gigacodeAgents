@@ -62,12 +62,14 @@ PROTECTED_PATHS = [
 # same protected directory, so the match must not be dodged by altered casing.
 SELF_PROTECT_RE = re.compile(r"(^|/)\.gigacode(/|$)", re.IGNORECASE)
 GIT_DIR_RE = re.compile(r"(^|/)\.git(/|$)", re.IGNORECASE)
-# Machine-owned proof artifacts: only the gate (gate_verdict, in-process file IO)
-# writes verdict.json; an agent write — file-tool OR shell — is a forgery that
-# would unlock delivery. gate_stage_order blocks the file-tool channel; this
-# blocks the shell channel (docs/development is not under .gigacode), so the
-# machine-ownership holds on every channel.
-MACHINE_OWNED_RE = re.compile(r"(^|/)docs/development/[^/]+/verdict\.json$", re.IGNORECASE)
+# Machine-owned proof artifacts (stages.json machine_owned = verdict, repro,
+# apply-ready): only the gate machinery (gate_verdict / gate_repro, in-process
+# file IO) writes these; an agent write — file-tool OR shell — is a forgery that
+# would mint a red-fact or unlock delivery. gate_stage_order blocks the file-tool
+# channel; this blocks the shell channel (docs/development is not under
+# .gigacode), so the machine-ownership holds on every channel and every artifact.
+MACHINE_OWNED_RE = re.compile(
+    r"(^|/)docs/development/[^/]+/(verdict|repro|apply-ready)\.json$", re.IGNORECASE)
 # Looser variants for the defense-in-depth catch-all: match the protected
 # component anywhere in an argument token (e.g. inside a quoted interpreter
 # one-liner `python -c "open('.gigacode/x','w')"`), not only as a clean path

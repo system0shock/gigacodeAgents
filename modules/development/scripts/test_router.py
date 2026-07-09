@@ -402,6 +402,11 @@ def main():
         # development is not under .gigacode, so it was unprotected on shell).
         "echo {\"result\":\"pass\"} > docs/development/demo/verdict.json",
         "printf x > docs/development/demo/verdict.json",
+        # machine-owned red-fact artifacts (stages.json machine_owned = verdict,
+        # repro, apply-ready) must also be shell-unforgeable — otherwise the agent
+        # mints its own red-fact via `echo > repro.json` and skips the real repro.
+        "echo {\"result\":\"pass\"} > docs/development/demo/repro.json",
+        "printf x > docs/development/demo/apply-ready.json",
         # [4] sort's -o/--output writes a file though sort is allow-listed read-only.
         "sort -o .gigacode/hooks/router.py /dev/null",
         "sort --output=.gigacode/hooks/router.py /dev/null",
