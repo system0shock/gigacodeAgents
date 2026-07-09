@@ -38,6 +38,12 @@ In a change's delta spec, the top-level section is one of:
 `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements`,
 `## RENAMED Requirements`.
 
+For a **NEW capability** (no `openspec/specs/<capability>/spec.md` exists yet),
+use `## ADDED Requirements` — `MODIFIED`/`RENAMED` apply only to a capability
+that already has a current-truth spec. `validate --strict` does not catch this
+mistake; `openspec archive` rejects it ("target spec does not exist; only
+ADDED allowed for new specs").
+
 ## Change artifacts
 
 - `proposal.md` sections: `## Why`, `## What Changes`, `## Capabilities`

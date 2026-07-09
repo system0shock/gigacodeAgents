@@ -93,6 +93,13 @@ When ready to implement, run /opsx:apply
    sections. Every requirement needs at least one `#### Scenario` (exactly 4
    hashtags — 3 hashtags or a bullet fails silently).
 
+   For a **NEW capability** (no `openspec/specs/<capability>/spec.md` exists
+   yet), use `## ADDED Requirements` — never `MODIFIED`/`RENAMED`, which only
+   apply to a capability that already has a current-truth spec. `validate
+   --strict` does NOT catch this mistake (it passed live on a MODIFIED-only
+   delta for a brand-new capability); `openspec archive` DOES and rejects it
+   with "target spec does not exist; only ADDED allowed for new specs".
+
 5. **Validate**
    ```bash
    openspec validate "<name>" --strict
