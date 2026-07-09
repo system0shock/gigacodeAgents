@@ -31,6 +31,22 @@ def main():
     check("lint_applies_to_code",
           any(g.endswith((".kt", ".java")) for g in qg["lint"].get("applies_to", [])),
           qg["lint"].get("applies_to"))
+
+    # Optional module/env-aware fields (WI-module-env-aware-testing): when
+    # present, must be well-formed. Not required -- backward compat with a
+    # flat single-command config.
+    test = qg["test"]
+    reactor = test.get("reactor")
+    if reactor is not None:
+        check("reactor_command_has_modules_token",
+              "{modules}" in (reactor.get("command") or ""), reactor.get("command"))
+        for m in reactor.get("modules", []):
+            check("module_has_name_coord_path",
+                  all(m.get(k) for k in ("name", "coordinate", "path")), m)
+    if test.get("single_command"):
+        check("single_command_has_tokens",
+              "{test_id}" in test["single_command"], test["single_command"])
+
     print(f"\nAll {PASSED} quality-gates checks passed")
 
 

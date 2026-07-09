@@ -190,9 +190,11 @@ def _write_verdict(slug, verdict):
         json.dump(verdict, handle, ensure_ascii=False, indent=2)
 
 
-def produce_for(slug, test_cmd, timeout, event):
-    """Run the test command and write the verdict for one slug. Returns the verdict."""
-    rc, tail = _lib.run_command(test_cmd, timeout)
+def produce_for(slug, selection, timeout, event):
+    """Run the selected (reactor or full) test command and write the verdict
+    for one slug. Returns the verdict."""
+    rc, tail = _lib.run_command(selection["command"], timeout,
+                                cwd=selection["cwd"], env=selection["env"])
     if rc == 0:
         result, findings = "pass", []
     elif rc == -1:
@@ -226,6 +228,8 @@ def produce_for(slug, test_cmd, timeout, event):
                 "существовать в тех же байтах, что падал до фикса" % label]
     verdict = {"stage": "verify", "result": result, "tree": _lib.code_tree(),
                "flow": flow,
+               "test_selection": {"mode": selection["mode"],
+                                  "coordinates": selection["coordinates"]},
                "risk": compute_risk(slug, event), "findings": findings}
     _write_verdict(slug, verdict)
     return verdict
@@ -234,10 +238,10 @@ def produce_for(slug, test_cmd, timeout, event):
 def run(event):
     if event.get("hook_event_name") != "Stop":
         return {"decision": "allow"}
-    qg = _lib.load_quality_gates()
-    test_cfg = qg.get("test") if isinstance(qg.get("test"), dict) else {}
-    test_cmd = (test_cfg.get("command") or "").strip()
-    if not test_cmd:
+    test_cfg = _lib.test_config()
+    changed = _lib.changed_code_files()
+    selection = _lib.resolve_test_selection(changed)
+    if selection["mode"] == "none" or not selection["command"]:
         # No mechanical pass signal is possible. Leave an explicit fail verdict
         # (only once a change exists) so the delivery stop names the real
         # blocker instead of silently never opening.
@@ -247,10 +251,10 @@ def run(event):
                     "stage": "verify", "result": "fail",
                     "flow": _flow(slug),
                     "risk": compute_risk(slug, event),
-                    "findings": ["test.command is not configured in "
-                                 ".gigacode/quality-gates.json; a real test command "
-                                 "is required for a passing verdict - delivery stays "
-                                 "closed until a human sets it"]})
+                    "findings": ["test.command is not configured (nor a reactor) in "
+                                 ".gigacode/quality-gates.json; a real test "
+                                 "command is required for a passing verdict - "
+                                 "delivery stays closed until a human sets it"]})
         return {"decision": "allow"}
     timeout = test_cfg.get("timeout_seconds", 600)
     timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
@@ -261,13 +265,13 @@ def run(event):
     # result:pass with empty tree before any implement work). Skip production; a
     # stale verdict from a prior run is left in place (the empty-tree predicate
     # invalidates it), and a fail verdict for an unimplemented task is noise.
-    if not _lib.changed_code_files():
+    if not changed:
         return {"decision": "allow"}
     for slug in _active_slugs():
         # produce a verdict only once verify-ready (openspec tasks.md, or a bug
         # Tier 0/1 slug which has no openspec change but is still verify-ready)
         if _verify_ready(slug):
-            produce_for(slug, test_cmd, timeout, event)
+            produce_for(slug, selection, timeout, event)
     return {"decision": "allow"}
 
 

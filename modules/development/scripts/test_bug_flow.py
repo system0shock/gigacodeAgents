@@ -418,7 +418,11 @@ def main():
     # T3d idempotence: valid red-fact for the same declaration -> no re-run.
     #     Seed a red fact with exit_code 7; the configured command would exit 1,
     #     so an (incorrect) re-run would overwrite exit_code -> assert it stays 7.
-    RED7 = json.loads(RED); RED7["exit_code"] = 7
+    #     BUG_INTAKE_OK carries modules=["cart"] (single entry), so REQ (which
+    #     has no explicit "module") resolves to "cart" (Task 6 _resolve_module)
+    #     -- the seeded fact must record the SAME module or the new freshness
+    #     check correctly treats it as a different declaration and re-produces.
+    RED7 = json.loads(RED); RED7["exit_code"] = 7; RED7["module"] = "cart"
     tmp = make_root(STAGES_FULL_BUG, files={
         ".gigacode/quality-gates.json": QG_RED,
         "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
@@ -449,10 +453,11 @@ def main():
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
         grepro._active_bug_slugs = lambda: ["b0"]
-        # monkeypatch run_command to simulate signal-kill (rc -9)
+        # monkeypatch run_command to simulate signal-kill (rc -9); accepts
+        # **kw since Task 6's produce_for now always passes cwd=/env=
         orig_run_command = grepro._lib.run_command
         try:
-            grepro._lib.run_command = lambda cmd, t: (-9, "killed")
+            grepro._lib.run_command = lambda cmd, t, **kw: (-9, "killed")
             grepro.run(stop_event())
             fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
             check("grepro_signal_error", fact["result"] == "error" and fact["exit_code"] == -9, fact)
@@ -527,6 +532,125 @@ def main():
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_absent_reproduces_not_stale_red", fact["result"] == "error", fact)
+
+    # T3j (Task 6) module/env-aware repro: quality-gates reactor declares
+    # module "web" (coordinate ":web", path "web/", env GC_MOD=ok); intake
+    # has exactly one module ("web") so repro-request can omit "module" and
+    # still resolve it; single_command exits 0 ONLY when BOTH {module} ->
+    # ":web" and the module's env are correctly applied (rc 3 otherwise) --
+    # so a "not-red" result here is proof of substitution+env, not a fluke.
+    QG_MODULE = json.dumps({"test": {
+        "single_command": ("python -c \"import os,sys;"
+                            "sys.exit(0 if os.environ.get('GC_MOD')=='ok' "
+                            "and '{module}'==':web' else 3)\""),
+        "reactor": {"command": "x", "modules": [
+            {"name": "web", "coordinate": ":web", "path": "web/",
+             "env": {"GC_MOD": "ok"}}]}}})
+    REQ_NO_MODULE = json.dumps({"test_id": "WebTest#bug",
+                                "test_files": ["web/src/test/WebTest.java"]})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_MODULE,
+        "docs/development/b0/intake.json": json.dumps(dict(BUG_INTAKE_OK, modules=["web"])),
+        "docs/development/b0/repro-request.json": REQ_NO_MODULE,
+        "web/src/test/WebTest.java": "class WebTest {}\n"})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("repro_module_env_applied", fact["result"] == "not-red", fact)
+        check("repro_records_module", fact.get("module") == "web", fact)
+
+    # T3k (Task 6b) repro-request PRESENT but invalid (module ambiguity):
+    # intake.modules has two entries and the request omits "module" -> the
+    # gate must not silently no-op; it writes an "error" repro.json whose
+    # note names the ambiguity.
+    QG_TK = json.dumps({"test": {"single_command": "python -c \"exit(1)\"",
+                                 "reactor": {"command": "x", "modules": [
+                                     {"name": "web", "coordinate": ":web",
+                                      "path": "web/"}]}}})
+    REQ_AMBIGUOUS = json.dumps({"test_id": "T#x",
+                                "test_files": ["web/src/test/T.java"]})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_TK,
+        "docs/development/b0/intake.json": json.dumps(
+            dict(BUG_INTAKE_OK, modules=["web", "core"])),
+        "docs/development/b0/repro-request.json": REQ_AMBIGUOUS})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("invalid_repro_error", fact["result"] == "error", fact)
+        check("invalid_repro_note_names_module",
+              "module" in fact["note"].lower(), fact["note"])
+
+    # T3l (Task 6b) repro-request ABSENT -> clean no-op, no repro.json at all
+    # (a repro turn in progress must never be flagged).
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+        # NOTE: docs/development/b0/repro-request.json deliberately not written
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        check("absent_repro_noop",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+
+    # T3m (Task 6b) not-red note is structured: names the wrong-behavior
+    # next-step so the agent knows what to do instead of a terse one-liner.
+    QG_GREEN_ONLY = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(0)\""}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_GREEN_ONLY,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("not_red_structured", fact["result"] == "not-red"
+              and "wrong" in fact["note"].lower(), fact["note"])
+
+    # T5a (Fix 2a) flat config (no reactor) + ambiguous intake.modules (2
+    # entries) must NOT trigger the "declare which module" ambiguity error --
+    # with no reactor there is nothing for "module" to disambiguate against,
+    # so under flat config the check must be a no-op (spec ss4 backward-compat).
+    QG_FLAT_RED = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(1)\" {test_id}"}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_FLAT_RED,
+        "docs/development/b0/intake.json": json.dumps(
+            dict(BUG_INTAKE_OK, modules=["a", "b"])),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("flat_no_reactor_no_ambiguity_error", fact["result"] != "error", fact)
+        check("flat_no_reactor_red", fact["result"] == "red", fact)
+
+    # T5b (Fix 2b) flat config (no reactor), single intake module (resolves
+    # "cart"), PRE-SEEDED legacy red-fact (RED, no "module" key) for the same
+    # test_id/tree must still be treated as fresh -- Stop must NOT re-produce
+    # (which would run the now-passing green command and overwrite red with
+    # not-red, permanently failing the verdict for an in-flight legacy fact).
+    QG_FLAT_GREEN = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(0)\" {test_id}"}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_FLAT_GREEN,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),  # modules=["cart"]
+        "docs/development/b0/repro-request.json": REQ,
+        "docs/development/b0/repro.json": RED,  # legacy shape: no "module" key
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        req = grepro._declared("b0")
+        check("legacy_fact_fresh_direct", grepro._fact_fresh("b0", req) is True, req)
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("legacy_fact_untouched_by_stop",
+              fact["result"] == "red" and "module" not in fact, fact)
 
     # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
     def patch_git(gate, changed, slugs):

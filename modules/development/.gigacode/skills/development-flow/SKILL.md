@@ -177,7 +177,10 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
    `diagnosis.md` (RCA: причинность, почему код неверен, что не должно
    сломаться). Заверши ход — машина запустит тест и запишет red-факт в
    `repro.json` (machine-owned). `not-red` = тест не кодирует баг, нужен
-   другой тест.
+   другой тест. Перед завершением хода можно свериться заранее:
+   `test_preflight.py --repro <slug> --dry-run` покажет модуль/cwd/env/команду
+   без записи red-факта; при нескольких `intake.modules` укажи нужный явно
+   в поле `module` `repro-request.json`.
 6. Невоспроизводимый баг: `repro_status` + exception-код, подтверждаемый
    человеком на intake-стопе (`no-runtime-surface`|`untestable-surface`|
    `observability-first`) — заменяет red-факт.
