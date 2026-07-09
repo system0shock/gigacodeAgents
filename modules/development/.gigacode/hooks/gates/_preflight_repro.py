@@ -40,7 +40,9 @@ def repro(args):
     if args.dry_run:
         return 0
     env = _lib.build_test_env(test_cfg, module_cfg)
-    rc, tail = _lib.run_command(cmd, min(CEILING, 600), cwd=cwd, env=env)
+    timeout = test_cfg.get("timeout_seconds", 600)
+    timeout = min(int(timeout) if isinstance(timeout, (int, float)) else 600, CEILING)
+    rc, tail = _lib.run_command(cmd, timeout, cwd=cwd, env=env)
     label = ("would-be-red" if rc > 0 else "not-red" if rc == 0 else "error")
     print("exit: %s -> %s" % (rc, label))
     print(tail)
