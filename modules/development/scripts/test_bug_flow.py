@@ -560,6 +560,57 @@ def main():
         check("repro_module_env_applied", fact["result"] == "not-red", fact)
         check("repro_records_module", fact.get("module") == "web", fact)
 
+    # T3k (Task 6b) repro-request PRESENT but invalid (module ambiguity):
+    # intake.modules has two entries and the request omits "module" -> the
+    # gate must not silently no-op; it writes an "error" repro.json whose
+    # note names the ambiguity.
+    QG_TK = json.dumps({"test": {"single_command": "python -c \"exit(1)\"",
+                                 "reactor": {"command": "x", "modules": [
+                                     {"name": "web", "coordinate": ":web",
+                                      "path": "web/"}]}}})
+    REQ_AMBIGUOUS = json.dumps({"test_id": "T#x",
+                                "test_files": ["web/src/test/T.java"]})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_TK,
+        "docs/development/b0/intake.json": json.dumps(
+            dict(BUG_INTAKE_OK, modules=["web", "core"])),
+        "docs/development/b0/repro-request.json": REQ_AMBIGUOUS})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("invalid_repro_error", fact["result"] == "error", fact)
+        check("invalid_repro_note_names_module",
+              "module" in fact["note"].lower(), fact["note"])
+
+    # T3l (Task 6b) repro-request ABSENT -> clean no-op, no repro.json at all
+    # (a repro turn in progress must never be flagged).
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
+        # NOTE: docs/development/b0/repro-request.json deliberately not written
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        check("absent_repro_noop",
+              not os.path.exists(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+
+    # T3m (Task 6b) not-red note is structured: names the wrong-behavior
+    # next-step so the agent knows what to do instead of a terse one-liner.
+    QG_GREEN_ONLY = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(0)\""}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_GREEN_ONLY,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("not_red_structured", fact["result"] == "not-red"
+              and "wrong" in fact["note"].lower(), fact["note"])
+
     # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
     def patch_git(gate, changed, slugs):
         gate._lib.changed_code_files = lambda: changed

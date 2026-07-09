@@ -52,24 +52,66 @@ def _resolve_module(slug, data):
     return intake[0] if len(intake) == 1 else None
 
 
-def _declared(slug):
+def _load_request(slug):
+    """Returns (data, exists). data is a dict or None; exists=False means the
+    file is genuinely absent (clean no-op - a repro turn in progress must
+    never be flagged). exists=True + a "__parse_error__" key in data means
+    present-but-unreadable/wrong-shape (invalid JSON, or JSON whose root is
+    not an object); _validate turns that into a precise error note."""
     path = os.path.join(_lib.root(), "docs", "development", slug,
                         "repro-request.json")
+    if not os.path.exists(path):
+        return None, False
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
-        return None
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"__parse_error__": str(exc)}, True
+    if not isinstance(data, dict):
+        return {"__parse_error__": "root value is not a JSON object"}, True
+    return data, True
+
+
+def _validate(slug, data):
+    """Returns (req, error_note); exactly one is non-None. data is always a
+    dict here (see _load_request)."""
+    if "__parse_error__" in data:
+        return None, ("repro-request.json is not valid JSON: %s"
+                      % data["__parse_error__"])
     test_id = data.get("test_id")
     files = data.get("test_files")
     if not (isinstance(test_id, str) and test_id.strip()):
-        return None
+        return None, "repro-request.json: test_id missing or empty"
     if not (isinstance(files, list) and files
             and all(isinstance(f, str) and f.strip() for f in files)):
+        return None, "repro-request.json: test_files must be a non-empty list of paths"
+    module = _resolve_module(slug, data)
+    intake = _intake_modules(slug)
+    if module is None and len(intake) > 1:
+        return None, ("repro-request.json: intake.modules has %d entries (%s); "
+                      "declare which one in the \"module\" field"
+                      % (len(intake), ", ".join(intake)))
+    test_cfg = _lib.test_config()
+    if module and _lib.reactor_modules(test_cfg) and not _lib.module_by_name(
+            test_cfg, module):
+        return None, ("repro-request.json: module \"%s\" is not in "
+                      "quality-gates.json reactor.modules" % module)
+    return ({"test_id": test_id.strip(),
+             "test_files": [f.strip().replace("\\", "/") for f in files],
+             "module": module}, None)
+
+
+def _declared(slug):
+    """Back-compat shim over _load_request + _validate: returns the resolved
+    request dict, or None when absent OR invalid. run() uses _load_request +
+    _validate directly so it can tell those two cases apart and write a
+    structured error fact for the invalid one; other callers (and existing
+    tests) that only need the resolved request keep this simpler surface."""
+    data, exists = _load_request(slug)
+    if not exists:
         return None
-    return {"test_id": test_id.strip(),
-            "test_files": [f.strip().replace("\\", "/") for f in files],
-            "module": _resolve_module(slug, data)}
+    req, _error_note = _validate(slug, data)
+    return req
 
 
 def _fact_path(slug):
@@ -141,8 +183,9 @@ def produce_for(slug, req, cmd_template, timeout):
     rc, tail = _lib.run_command(cmd, timeout, cwd=cwd, env=env)
     if rc == 0:
         result = "not-red"
-        note = ("declared test PASSED on the current tree - it does not "
-                "encode the bug; write a test that fails")
+        note = ("declared test PASSED on the current tree - it does not encode "
+                "the bug. Assert the WRONG behavior; confirm module/env; the bug "
+                "is what intake.actual describes. Then re-run.")
     elif rc == -1:
         result, note = "error", "single test command could not run: %s" % tail
     elif rc == -2:
@@ -171,9 +214,16 @@ def run(event):
     for slug in _active_bug_slugs():
         if _stage._bug_exception(slug):
             continue  # human-approved substitute: nothing to produce
-        req = _declared(slug)
-        if not req:
+        data, exists = _load_request(slug)
+        if not exists:
             continue  # no declaration yet -> nothing to run (clean repro turn)
+        req, error_note = _validate(slug, data)
+        if error_note:
+            _write_fact(slug, {
+                "result": "error",
+                "test_id": data.get("test_id") if isinstance(data.get("test_id"), str) else None,
+                "exit_code": -4, "tree": {}, "note": error_note})
+            continue  # present but invalid -> loud, not a silent no-op
         if _fact_fresh(slug, req):
             continue
         if not cmd_template:
