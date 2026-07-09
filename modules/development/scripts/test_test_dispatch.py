@@ -188,6 +188,16 @@ def test_resolve_flat_command_no_reactor():
           sel["mode"] == "full" and sel["command"] == "mvn -q test", sel)
 
 
+def test_reactor_module_missing_coordinate_falls_back_full():
+    tmp = tempfile.mkdtemp(prefix="dispatch-test-")
+    _write_qg(tmp, {"command": "mvn -q test", "reactor": {
+        "command": "mvn -q -pl {modules} -amd test",
+        "modules": [{"name": "web", "path": "web/"}]}})  # NO coordinate
+    with root_at(tmp):
+        sel = _lib.resolve_test_selection(["web/src/App.java"])
+    check("missing_coord_full", sel["mode"] == "full", sel)
+
+
 def main():
     test_run_command_env_injected()
     test_run_command_cwd_escape_rejected()
@@ -204,6 +214,7 @@ def main():
     test_resolve_override_list()
     test_resolve_no_test_command()
     test_resolve_flat_command_no_reactor()
+    test_reactor_module_missing_coordinate_falls_back_full()
     print(f"\nAll {PASSED} dispatch checks passed")
 
 

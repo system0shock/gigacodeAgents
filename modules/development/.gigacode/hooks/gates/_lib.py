@@ -61,7 +61,8 @@ def test_config():
 def reactor_modules(test_cfg):
     reactor = test_cfg.get("reactor")
     mods = reactor.get("modules") if isinstance(reactor, dict) else None
-    return [m for m in mods if isinstance(m, dict) and m.get("name")] if mods else []
+    return [m for m in mods if isinstance(m, dict) and m.get("name")
+            and m.get("coordinate")] if mods else []
 
 
 def module_by_name(test_cfg, name):

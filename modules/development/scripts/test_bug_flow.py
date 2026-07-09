@@ -611,6 +611,47 @@ def main():
         check("not_red_structured", fact["result"] == "not-red"
               and "wrong" in fact["note"].lower(), fact["note"])
 
+    # T5a (Fix 2a) flat config (no reactor) + ambiguous intake.modules (2
+    # entries) must NOT trigger the "declare which module" ambiguity error --
+    # with no reactor there is nothing for "module" to disambiguate against,
+    # so under flat config the check must be a no-op (spec ss4 backward-compat).
+    QG_FLAT_RED = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(1)\" {test_id}"}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_FLAT_RED,
+        "docs/development/b0/intake.json": json.dumps(
+            dict(BUG_INTAKE_OK, modules=["a", "b"])),
+        "docs/development/b0/repro-request.json": REQ,
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("flat_no_reactor_no_ambiguity_error", fact["result"] != "error", fact)
+        check("flat_no_reactor_red", fact["result"] == "red", fact)
+
+    # T5b (Fix 2b) flat config (no reactor), single intake module (resolves
+    # "cart"), PRE-SEEDED legacy red-fact (RED, no "module" key) for the same
+    # test_id/tree must still be treated as fresh -- Stop must NOT re-produce
+    # (which would run the now-passing green command and overwrite red with
+    # not-red, permanently failing the verdict for an in-flight legacy fact).
+    QG_FLAT_GREEN = json.dumps({"test": {
+        "single_command": "python -c \"raise SystemExit(0)\" {test_id}"}})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_FLAT_GREEN,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),  # modules=["cart"]
+        "docs/development/b0/repro-request.json": REQ,
+        "docs/development/b0/repro.json": RED,  # legacy shape: no "module" key
+        "src/test/java/CartRegressionTest.java": TEST_SRC})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        req = grepro._declared("b0")
+        check("legacy_fact_fresh_direct", grepro._fact_fresh("b0", req) is True, req)
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("legacy_fact_untouched_by_stop",
+              fact["result"] == "red" and "module" not in fact, fact)
+
     # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
     def patch_git(gate, changed, slugs):
         gate._lib.changed_code_files = lambda: changed

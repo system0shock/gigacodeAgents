@@ -87,11 +87,11 @@ def _validate(slug, data):
         return None, "repro-request.json: test_files must be a non-empty list of paths"
     module = _resolve_module(slug, data)
     intake = _intake_modules(slug)
-    if module is None and len(intake) > 1:
+    test_cfg = _lib.test_config()
+    if module is None and len(intake) > 1 and _lib.reactor_modules(test_cfg):
         return None, ("repro-request.json: intake.modules has %d entries (%s); "
                       "declare which one in the \"module\" field"
                       % (len(intake), ", ".join(intake)))
-    test_cfg = _lib.test_config()
     if module and _lib.reactor_modules(test_cfg) and not _lib.module_by_name(
             test_cfg, module):
         return None, ("repro-request.json: module \"%s\" is not in "
@@ -128,7 +128,7 @@ def _fact_fresh(slug, req):
         return False
     if fact.get("result") != "red" or fact.get("test_id") != req["test_id"]:
         return False
-    if fact.get("module") != req.get("module"):
+    if "module" in fact and fact.get("module") != req.get("module"):
         return False
     tree = fact.get("tree")
     if not isinstance(tree, dict) or set(tree) != set(req["test_files"]):
