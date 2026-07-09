@@ -733,6 +733,83 @@ def test_flow_integrity():
         check("fi_docs_only_allows", result["decision"] == "allow", result)
 
 
+# Bug-triage intake shape (mirror of test_bug_flow.BUG_INTAKE_OK): all required
+# fields present, Tier 0 by default (no behavior change, grounded expected, root
+# cause identified). Deriving Tier 1/2 is a single field override.
+BUG_INTAKE_TIER0 = {
+    "task_type": "bug", "repro": "steps", "expected": "e", "actual": "a",
+    "severity": "high", "understanding": "u",
+    "expected_basis": "obvious-defect", "expected_ref": "NPE in Cart.total()",
+    "behavior_change": False, "root_cause": "null cart passed through",
+    "root_cause_status": "identified", "repro_status": "reproduced",
+    "scope_globs": ["src/**"], "modules": ["cart"],
+}
+
+
+def _write_bug_slug(fix, slug, intake):
+    write_dev_dir(fix, slug, {"intake.json": json.dumps(intake)})
+
+
+def test_spec_structure_stop_bug_exemption():
+    """CRITICAL: gate_spec_structure Stop must NOT demand an openspec/changes/
+    for bug Tier 0/1 — those tiers create no openspec change by design (their
+    guarantee is the machine red-fact + red-evidence Stop in gate_stage_order).
+    The anti-flow-theater block MUST stay armed for features, bug Tier 2, and
+    code changed outside any flow."""
+    gate = load_gate("gate_spec_structure")
+
+    # bug Tier 0 slug + changed production code + NO openspec change -> allow
+    with fixture_root() as fix:
+        _write_bug_slug(fix, "fix-cart-npe", BUG_INTAKE_TIER0)
+        write_code_file(fix)  # src/Foo.kt = production-code change
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_exempts_bug_tier0", result["decision"] == "allow", result)
+
+    # bug Tier 1 (root cause is a hypothesis) -> allow
+    with fixture_root() as fix:
+        _write_bug_slug(fix, "fix-cart-hyp",
+                        dict(BUG_INTAKE_TIER0, root_cause_status="hypothesis"))
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_exempts_bug_tier1", result["decision"] == "allow", result)
+
+    # REGRESSION LOCK: a feature slug with changed code and no openspec change
+    # must STILL block (anti-flow-theater guarantee preserved).
+    with fixture_root() as fix:
+        write_dev_dir(fix, "add-widget", {"intake.json": '{"task_type": "feature"}'})
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_blocks_feature_without_change", result["decision"] == "block", result)
+
+    # REGRESSION LOCK: code changed with NO active slug at all -> block.
+    with fixture_root() as fix:
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_blocks_code_without_flow", result["decision"] == "block", result)
+
+    # bug Tier 2 (behavior change) is a full openspec flow -> block without change
+    with fixture_root() as fix:
+        _write_bug_slug(fix, "fix-cart-behavior",
+                        dict(BUG_INTAKE_TIER0, behavior_change=True))
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_blocks_bug_tier2_without_change", result["decision"] == "block", result)
+
+    # MIXED: a tierless bug AND a feature both active -> not all exempt -> block
+    with fixture_root() as fix:
+        _write_bug_slug(fix, "fix-cart-npe", BUG_INTAKE_TIER0)
+        write_dev_dir(fix, "add-widget", {"intake.json": '{"task_type": "feature"}'})
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("ss_stop_blocks_mixed_bug_and_feature", result["decision"] == "block", result)
+
+
 def commit_all(root_dir):
     """git init + add + commit so a dir is 'committed' (not a working-tree
     change) — used to make a dev dir stale relative to the current change."""
@@ -983,6 +1060,7 @@ def main():
     test_clean_code()
     test_existing_code()
     test_flow_integrity()
+    test_spec_structure_stop_bug_exemption()
     test_validate_output()
     test_verdict_empty_command()
     test_verdict_empty_command_no_change()

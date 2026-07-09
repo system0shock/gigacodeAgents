@@ -14,6 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 DENY_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
 CHANGE_RE = re.compile(r"(^|/)openspec/changes/([A-Za-z0-9][A-Za-z0-9._-]*)/", re.IGNORECASE)
@@ -92,6 +93,26 @@ def active_changes():
         return []
 
 
+def _bug_tierless_exempt():
+    """True only when EVERY active flow is a bug Tier 0/1. Those tiers create no
+    openspec change by design — their guarantee is the machine red-fact
+    (gate_repro) plus the red-evidence Stop invariant (gate_stage_order), not an
+    openspec/changes/<id>/. For features, bug Tier 2, or code changed with no
+    active flow, the anti-flow-theater block below must stay armed, so this
+    returns False (there must be at least one active slug and all of them must
+    be tierless bugs). active_slugs() shells out to git — Stop is not the
+    read-only projection/observer path, so this call is allowed here."""
+    active = _stage.active_slugs()
+    if not active:
+        return False
+
+    def _tierless_bug(slug):
+        ttype, tier = _stage.flow_profile(slug)
+        return ttype == "bug" and tier is not None and tier <= 1
+
+    return all(_tierless_bug(s) for s in active)
+
+
 def run(event):
     name = str(event.get("hook_event_name", ""))
     path = _lib.path_from_event(event)
@@ -133,7 +154,7 @@ def run(event):
         # changed but no OpenSpec change exists, the flow was skipped -> block.
         code_changed = bool(_lib.changed_code_files())
         changes = active_changes()
-        if code_changed and not changes:
+        if code_changed and not changes and not _bug_tierless_exempt():
             return {"decision": "block", "reason": (
                 "Stop заблокирован: изменён production-код, но нет активного "
                 "openspec/changes/<id>/. Создай и провалидируй OpenSpec change "
