@@ -27,14 +27,6 @@ import _stage
 PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME)\b", re.IGNORECASE)
 
 
-def last_message(event):
-    for key in ("last_assistant_message", "message", "response"):
-        value = event.get(key)
-        if isinstance(value, str):
-            return value
-    return ""
-
-
 def discovered_task_dirs():
     """docs/development/<slug>/ dirs that are part of the CURRENT change.
 
@@ -88,7 +80,6 @@ def _prod_changed():
 
 
 def run(event):
-    message = last_message(event)
     task_dirs = discovered_task_dirs()
     code_changed = bool(_lib.changed_code_files())
     prod_changed = bool(_prod_changed())
@@ -102,18 +93,23 @@ def run(event):
             "docs/development/<slug>/. Пройди development-flow и зафиксируй "
             "journal.md / verification.md / pr-summary.md перед завершением.")}
 
-    claims_pass = "passed" in message.lower()
     for task_dir in task_dirs:
         slug = os.path.basename(task_dir)
         ttype, tier = _stage.flow_profile(slug)
         bug_light = ttype == "bug" and tier is not None and tier <= 1
         effective_code_changed = prod_changed if bug_light else code_changed
-        # Stage-progressive requirement set (see module docstring).
+        # Stage-progressive requirement set (see module docstring). verification.md
+        # is owed ONLY once production code has actually changed (disk trigger) —
+        # NOT because the final message contains the word "passed". The phased
+        # flow legitimately reports "openspec validate --strict passed" at the
+        # CONTRACT stage (no code yet, verification.md is a delivery artifact);
+        # the old message-word heuristic false-blocked that Stop. Disk-only also
+        # matches this module's own stated principle ("trigger off disk, not the
+        # message") and loses no guarantee: delivery still opens solely on the
+        # machine verdict_pass, so a bare "passed" claim unlocks nothing.
         required = []
         if effective_code_changed:
             required += ["journal.md", "verification.md"]
-        elif claims_pass:
-            required.append("verification.md")  # a "passed" claim needs proof
         if _verdict_pass(slug):
             required.append("pr-summary.md")
         missing = [name for name in required
@@ -128,17 +124,14 @@ def run(event):
                 return {"decision": "block", "reason": (
                     f"Placeholder marker найден в {_rel(os.path.join(task_dir, name))}.")}
         # Evidence is required whenever production code changed (an implement-mode
-        # flow on disk), NOT only when the final message says "passed". Gating on
-        # that word let an empty verification.md pass simply by avoiding it; the
-        # disk trigger can't be talked around. A plan-only flow (no code change)
-        # may legitimately state that verification was not executed.
+        # flow on disk); verification.md is only in `required` in that case, so the
+        # content check runs solely for a real code-changing turn — a plan/contract
+        # turn with no code change never reaches here.
         if "verification.md" in required:
             verification = read_file(os.path.join(task_dir, "verification.md")).lower()
             if "command" not in verification and "exit" not in verification:
-                trigger = ("изменён production-код" if effective_code_changed
-                           else "сообщение заявляет passing checks")
                 return {"decision": "block", "reason": (
-                    f"{trigger.capitalize()}, но в "
+                    "Изменён production-код, но в "
                     f"{_rel(os.path.join(task_dir, 'verification.md'))} нет command "
                     "evidence (команда/exit-код). Зафиксируй доказательства проверки.")}
 

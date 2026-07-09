@@ -967,15 +967,19 @@ def test_validate_output():
         commit_all(fix)  # committed -> not a working-tree change
         result = gate.run(stop)
         check("vdo_stale_dir_no_block", result["decision"] == "allow", result)
-    # (g) claims "passed" but verification.md carries no command/exit evidence
+    # (g) code changed + verification.md present but lacks command/exit evidence
+    # -> block. The message still claims "passed" here on purpose: it proves the
+    # trigger is disk-only (revision 2026-07-05) — a "passed" claim alone unlocks
+    # nothing, only the on-disk production-code change obliges the evidence check.
     with fixture_root() as fix:
         write_dev_dir(fix, "sample", {
             "journal.md": "did work\n",
             "verification.md": "looks good\n",   # no command / exit evidence
             "pr-summary.md": "summary\n"})
+        write_code_file(fix)
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "all tests passed"})
-        check("vdo_passed_no_evidence_block", result["decision"] == "block", result)
+        check("vdo_code_changed_no_evidence_block", result["decision"] == "block", result)
     # (h) PR review: production code changed + dev dir but verification.md lacks
     # evidence and the message does NOT say "passed" -> must still block. The old
     # "passed"-word-only check was bypassable by avoiding that word; the disk
@@ -1002,14 +1006,17 @@ def test_validate_output():
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "planned"})
         check("vdo_planonly_no_overblock", result["decision"] == "allow", result)
-    # (j) message claims "passed" but verification.md does not exist -> block
-    # (a claim needs proof even before any code change is on disk)
+    # (j) code changed + verification.md does not exist -> block. Message still
+    # claims "passed" on purpose: that claim alone is no longer load-bearing —
+    # only the disk-level production-code change triggers the requirement
+    # (revision 2026-07-05: message-word heuristic removed, see module docstring).
     with fixture_root() as fix:
         write_dev_dir(fix, "sample", {"journal.md": "did work\n"})
+        write_code_file(fix)
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop",
                            "last_assistant_message": "all tests passed"})
-        check("vdo_passed_missing_verification_block",
+        check("vdo_code_changed_missing_verification_block",
               result["decision"] == "block", result)
     # (k) VALID pass-verdict (tree binds the changed file) -> pr-summary.md
     # becomes required: missing -> block, present -> allow.
