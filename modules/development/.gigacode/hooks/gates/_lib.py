@@ -158,9 +158,11 @@ def matches_globs(path, globs):
     return False
 
 
-def run_command(command, timeout, extra_args=None):
-    """Run a configured command string from the repo root.
+def run_command(command, timeout, extra_args=None, cwd=None, env=None):
+    """Run a configured command string.
 
+    cwd=None -> repo root; a relative/absolute cwd is resolved UNDER root() and
+    a path escaping root() returns (-1, ...). env=None -> inherit os.environ.
     Returns (rc, output_tail). rc -1 = could not run, -2 = timeout."""
     try:
         tokens = shlex.split(command, posix=False)
@@ -193,10 +195,19 @@ def run_command(command, timeout, extra_args=None):
         exe = shutil.which(name)
     if not exe:
         return -1, f"command not found: {name}"
+    if cwd is None:
+        run_cwd = root()
+    else:
+        run_cwd = os.path.normpath(os.path.join(root(), cwd))
+        base = os.path.normpath(root())
+        if run_cwd != base and not run_cwd.startswith(base + os.sep):
+            return -1, "cwd escapes repo root"
+        if not os.path.isdir(run_cwd):
+            return -1, "cwd does not exist: %s" % cwd
     try:
         proc = subprocess.run(
             [exe] + tokens[1:] + list(extra_args or []),
-            cwd=root(), text=True, encoding="utf-8", errors="replace",
+            cwd=run_cwd, env=env, text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
