@@ -35,7 +35,8 @@ def check(name, condition, detail=""):
 
 
 def make_repo(test_exit=0, with_tasks=True, with_code=True, test_command=None,
-              slug="card", state=None, missing_inputs=None, contract=None):
+              slug="card", state=None, missing_inputs=None, contract=None,
+              quality_gates=None, code_path=None):
     tmp = tempfile.mkdtemp(prefix="verdict-test-")
     os.makedirs(os.path.join(tmp, ".gigacode", "logs"))
     # the fake test script lives under .gigacode/ so it is NOT counted as changed
@@ -43,9 +44,15 @@ def make_repo(test_exit=0, with_tasks=True, with_code=True, test_command=None,
     # where the test command (./gradlew test) is not product source.
     with open(os.path.join(tmp, ".gigacode", "fake_test.py"), "w", encoding="utf-8") as h:
         h.write("import sys\nsys.exit(%d)\n" % test_exit)
-    cmd = "python .gigacode/fake_test.py" if test_command is None else test_command
+    if quality_gates is not None:
+        # caller supplies the full quality-gates.json body (e.g. to add a
+        # "reactor" block) instead of the default flat test.command shape.
+        qg = quality_gates
+    else:
+        cmd = "python .gigacode/fake_test.py" if test_command is None else test_command
+        qg = {"test": {"command": cmd, "timeout_seconds": 30}}
     with open(os.path.join(tmp, ".gigacode", "quality-gates.json"), "w", encoding="utf-8") as h:
-        json.dump({"test": {"command": cmd, "timeout_seconds": 30}}, h)
+        json.dump(qg, h)
     devdir = os.path.join(tmp, "docs", "development", slug)
     os.makedirs(devdir)
     with open(os.path.join(devdir, "journal.md"), "w", encoding="utf-8") as h:
@@ -61,12 +68,14 @@ def make_repo(test_exit=0, with_tasks=True, with_code=True, test_command=None,
         with open(os.path.join(td, "tasks.md"), "w", encoding="utf-8") as h:
             h.write("# tasks\n")
     if with_code:
-        cd = os.path.join(tmp, "src", "cards")
-        os.makedirs(cd)
+        rel = code_path or "src/cards/CardService.kt"
+        parts = rel.split("/")
+        cd = os.path.join(tmp, *parts[:-1])
+        os.makedirs(cd, exist_ok=True)
         # newline="": literal bytes, so the sha256 test_pass compares against
         # (over the same string's utf-8 bytes) matches what's on disk on
         # Windows too (plain text mode would translate \n -> \r\n on write).
-        with open(os.path.join(cd, "CardService.kt"), "w", encoding="utf-8",
+        with open(os.path.join(cd, parts[-1]), "w", encoding="utf-8",
                   newline="") as h:
             h.write("class CardService\n")
     if state is not None:
@@ -196,6 +205,54 @@ def test_no_production():
         with root_at(root):
             g.run({"hook_event_name": "PreToolUse"})
         check("non_stop_no_verdict", not os.path.exists(verdict_path(root)))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verdict_records_selection():
+    """WI: verdict.json records test_selection (mode/coordinates) and honors
+    the reactor command/coordinates from resolve_test_selection, not just a
+    flat test.command."""
+    g = load_gate("gate_verdict")
+    qg = {
+        "test": {
+            "command": "python -c \"exit(0)\"",
+            "timeout_seconds": 30,
+            "reactor": {
+                "command": "python -c \"exit(0)\"",
+                "modules": [
+                    {"name": "web", "coordinate": ":web", "path": "web/"},
+                ],
+            },
+        }
+    }
+    root = make_repo(test_exit=0, quality_gates=qg, code_path="web/src/App.java")
+    try:
+        with root_at(root):
+            g.run(stop_event())
+        v = read_verdict(root)
+        check("selection_verdict_pass", v["result"] == "pass", v)
+        check("selection_mode_reactor",
+              v["test_selection"]["mode"] == "reactor", v)
+        check("selection_coordinates",
+              v["test_selection"]["coordinates"] == [":web"], v)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_verdict_flat_config_selection_full():
+    """The pre-existing flat-config path (no reactor) still resolves to
+    mode="full" in the recorded test_selection — behavior parity check."""
+    g = load_gate("gate_verdict")
+    root = make_repo(test_exit=0)
+    try:
+        with root_at(root):
+            g.run(stop_event())
+        v = read_verdict(root)
+        check("flat_selection_mode_full",
+              v["test_selection"]["mode"] == "full", v)
+        check("flat_selection_coordinates_empty",
+              v["test_selection"]["coordinates"] == [], v)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -342,6 +399,8 @@ def main():
     test_verdict_no_code_skips()
     test_fail()
     test_no_production()
+    test_verdict_records_selection()
+    test_verdict_flat_config_selection_full()
     test_mechanical_risk_fields()
     test_out_of_contract()
     test_overshoot_from_state_and_budget_from_config()
