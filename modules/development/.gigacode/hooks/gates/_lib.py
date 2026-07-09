@@ -72,7 +72,9 @@ def module_by_name(test_cfg, name):
 
 
 def module_for_path(path, test_cfg):
-    norm = path.replace("\\", "/").lstrip("./")
+    norm = path.replace("\\", "/")
+    if norm.startswith("./"):
+        norm = norm[2:]
     best = None
     for m in reactor_modules(test_cfg):
         prefix = (m.get("path") or "").replace("\\", "/").rstrip("/") + "/"
@@ -108,7 +110,8 @@ def injected_env_keys(test_cfg, module_cfg=None):
     keys = set()
     for source in (test_cfg.get("env"), (module_cfg or {}).get("env")):
         if isinstance(source, dict):
-            keys.update(k for k in source if isinstance(k, str))
+            keys.update(k for k, v in source.items()
+                        if isinstance(k, str) and isinstance(v, str))
     keys.update(_passthrough_names(test_cfg, module_cfg or {}))
     return sorted(keys)
 

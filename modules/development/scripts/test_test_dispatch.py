@@ -106,6 +106,26 @@ def test_injected_env_keys_names_only():
           keys)
 
 
+def test_module_for_path_traversal_not_matched():
+    cfg = _cfg()
+    check("module_for_path_traversal",
+          _lib.module_for_path("../web/src/main/App.java", cfg) is None,
+          "traversal path must not resolve to a module")
+
+
+def test_module_for_path_dotdir_preserved():
+    cfg = _cfg()
+    check("module_for_path_dotdir",
+          _lib.module_for_path(".github/web/ci.yml", cfg) is None,
+          "leading dot-dir must not be stripped into a module match")
+
+
+def test_injected_keys_skips_nonstr_value():
+    cfg = {"env": {"BAD": 123, "GOOD": "1"}}
+    check("injected_keys_str_only",
+          _lib.injected_env_keys(cfg) == ["GOOD"], _lib.injected_env_keys(cfg))
+
+
 def main():
     test_run_command_env_injected()
     test_run_command_cwd_escape_rejected()
@@ -113,6 +133,9 @@ def main():
     test_module_for_path_longest_prefix()
     test_build_test_env_layers()
     test_injected_env_keys_names_only()
+    test_module_for_path_traversal_not_matched()
+    test_module_for_path_dotdir_preserved()
+    test_injected_keys_skips_nonstr_value()
     print(f"\nAll {PASSED} dispatch checks passed")
 
 
