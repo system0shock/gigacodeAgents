@@ -33,6 +33,25 @@ def _active_bug_slugs():
     return out
 
 
+def _intake_modules(slug):
+    path = os.path.join(_lib.root(), "docs", "development", slug, "intake.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+    mods = data.get("modules")
+    return [m for m in mods if isinstance(m, str) and m.strip()] if mods else []
+
+
+def _resolve_module(slug, data):
+    explicit = data.get("module")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    intake = _intake_modules(slug)
+    return intake[0] if len(intake) == 1 else None
+
+
 def _declared(slug):
     path = os.path.join(_lib.root(), "docs", "development", slug,
                         "repro-request.json")
@@ -49,7 +68,8 @@ def _declared(slug):
             and all(isinstance(f, str) and f.strip() for f in files)):
         return None
     return {"test_id": test_id.strip(),
-            "test_files": [f.strip().replace("\\", "/") for f in files]}
+            "test_files": [f.strip().replace("\\", "/") for f in files],
+            "module": _resolve_module(slug, data)}
 
 
 def _fact_path(slug):
@@ -65,6 +85,8 @@ def _fact_fresh(slug, req):
     except (OSError, json.JSONDecodeError):
         return False
     if fact.get("result") != "red" or fact.get("test_id") != req["test_id"]:
+        return False
+    if fact.get("module") != req.get("module"):
         return False
     tree = fact.get("tree")
     if not isinstance(tree, dict) or set(tree) != set(req["test_files"]):
@@ -104,12 +126,19 @@ def produce_for(slug, req, cmd_template, timeout):
     missing = [rel for rel, digest in tree.items() if digest == "absent"]
     if missing:
         fact = {"result": "error", "test_id": req["test_id"], "exit_code": -3,
-                "tree": tree, "note": (
+                "module": req.get("module"), "tree": tree, "note": (
                     "declared test_files missing on disk: %s" % ", ".join(missing))}
         _write_fact(slug, fact)
         return fact
-    cmd = cmd_template.replace("{test_id}", req["test_id"])
-    rc, tail = _lib.run_command(cmd, timeout)
+    test_cfg = _lib.test_config()
+    module_cfg = (_lib.module_by_name(test_cfg, req["module"])
+                  if req.get("module") else None)
+    coordinate = module_cfg["coordinate"] if module_cfg else ""
+    cwd = module_cfg.get("path") if module_cfg and module_cfg.get("path") else None
+    env = _lib.build_test_env(test_cfg, module_cfg)
+    cmd = cmd_template.replace("{module}", coordinate).replace(
+        "{test_id}", req["test_id"])
+    rc, tail = _lib.run_command(cmd, timeout, cwd=cwd, env=env)
     if rc == 0:
         result = "not-red"
         note = ("declared test PASSED on the current tree - it does not "
@@ -125,7 +154,7 @@ def produce_for(slug, req, cmd_template, timeout):
         # encodes the bug - a false red-fact here would unlock implement
         result, note = "error", "abnormal termination (rc %s): %s" % (rc, tail)
     fact = {"result": result, "test_id": req["test_id"], "exit_code": rc,
-            "tree": tree, "note": note}
+            "module": req.get("module"), "tree": tree, "note": note}
     _write_fact(slug, fact)
     return fact
 
