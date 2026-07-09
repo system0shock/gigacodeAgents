@@ -231,6 +231,37 @@ def test_implement_status():
               obs.implement_status(snap_base, edits, NOW) is None)
 
 
+def test_implement_status_pending_when_contract_approved_no_apply_ready():
+    """Live-acceptance finding #2: apply-ready.json is materialized only on
+    Stop (gate_stage_order._materialize_apply_ready), so the window between
+    "contract approved" and "the first post-contract Stop" had NO apply-ready
+    file on disk -> implement_status returned None and the dashboard showed
+    implement locked while the agent was actually coding. Fallback: a VALID
+    contract marker (_stage.marker_valid -- file read + sha256 only, B1) with
+    CODE_GATES edits and no apply-ready.json on disk means the plan is
+    approved and apply-ready just hasn't materialized yet -> report "pending"
+    instead of going dark."""
+    obs = load_mod("observer")
+    edits = [rec("2026-06-25T15:00:00+0300", "allow", "Edit", gate="gate_lint"),
+             rec("2026-06-25T15:00:20+0300", "ask", "Edit", gate="gate_scope_guard")]
+    tmp = make_root(contract={"scope": "x"}, approvals=["contract"])
+    with root_at(tmp):
+        im = obs.implement_status({"slug": "card", "verdict": None}, edits, NOW)
+    check("impl_status_pending_when_contract_approved_no_apply_ready",
+          im is not None and im["apply_ready"] == "pending" and im["active"] is True, im)
+
+
+def test_implement_status_none_without_contract_or_apply_ready():
+    """Regression lock: neither apply-ready.json NOR a valid contract marker
+    on disk -> stay None (the lock must hold until the contract stage is
+    actually approved -- the fallback must not open the panel early)."""
+    obs = load_mod("observer")
+    edits = [rec("2026-06-25T15:00:00+0300", "allow", "Edit", gate="gate_lint")]
+    with root_at(make_root()):
+        check("impl_status_none_without_contract_or_apply_ready",
+              obs.implement_status({"slug": "card", "verdict": None}, edits, NOW) is None)
+
+
 def test_implement_status_pending_on_stale_tasks():
     """apply-ready.json says ready, but tasks.md has since changed on disk
     (sha mismatch against the stored tree) -> apply_ready degrades to
@@ -837,6 +868,8 @@ if __name__ == "__main__":
     test_blocker()
     test_enrich()
     test_implement_status()
+    test_implement_status_pending_when_contract_approved_no_apply_ready()
+    test_implement_status_none_without_contract_or_apply_ready()
     test_implement_status_pending_on_stale_tasks()
     test_implement_status_blocked_state()
     test_parse_ts()

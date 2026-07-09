@@ -169,6 +169,11 @@ def implement_status(snapshot, decisions, now):
         return None  # past implement — verdict already green
     slug = snapshot.get("slug")
     ar = projection.read_apply_ready(slug) if slug else None
+    if ar is None and slug and _stage.marker_valid(slug, "contract"):
+        # contract approved but apply-ready.json is Stop-only (not yet
+        # materialized) -> implement is active, just not reflected on disk yet.
+        # marker_valid is file-read + sha256 only (B1: no subprocess/git).
+        ar = "pending"
     if ar is None:
         return None  # plan not (yet) materialized as apply-ready -> stay conservative
     last_ts = None
