@@ -216,6 +216,96 @@ def test_context_inject_agents_md():
         check("agents_md_absent_ok", result3.get("decision") == "allow", result3)
 
 
+def test_context_inject_steers():
+    """Task 7: steer bodies for the 2-gate topology — the `plan` stage is gone
+    (stages.json: intake -> contract -> [repro] -> implement -> delivery);
+    proposal.md is authored on intake, design.md+tasks.md on contract. Drives
+    gate.stage_steer() by monkeypatching the _stage seams (load_doc/
+    stage_status/current_stage), same pattern test_bug_flow.py/
+    test_stage_order.py use for `_stage.active_slugs` — the resolver itself
+    (entry_requires predicates) is exercised elsewhere (test_stage_order.py);
+    here we only pin down the STEER TEXT per resolved stage id."""
+    gate = load_gate("gate_context_inject")
+    with fixture_root():
+        orig_active_slugs = gate._stage.active_slugs
+        orig_load_doc = gate._stage.load_doc
+        orig_stage_status = gate._stage.stage_status
+        orig_current_stage = gate._stage.current_stage
+        gate._stage.active_slugs = lambda: {"widget"}
+        try:
+            gate._stage.load_doc = lambda: {"stages": []}
+            gate._stage.stage_status = lambda slug, doc: []
+
+            def ctx_for(current):
+                gate._stage.current_stage = lambda status: current
+                result = gate.run({"hook_event_name": "UserPromptSubmit",
+                                   "prompt": "продолжай"})
+                return result.get("additionalContext", ""), result
+
+            # intake: proposal.md ownership, slim removed-field mentions gone,
+            # bug triage part left untouched.
+            ctx, _ = ctx_for("intake")
+            check("intake_steer_proposal", "proposal.md" in ctx, ctx)
+            check("intake_steer_no_scope_intent", "scope_intent" not in ctx, ctx)
+            check("intake_steer_no_acceptance_field", "acceptance" not in ctx, ctx)
+            check("intake_steer_no_understanding_feature",
+                  "understanding для feature" not in ctx, ctx)
+            check("intake_steer_bug_triage_kept",
+                  "root_cause_status, repro_status, scope_globs, modules" in ctx, ctx)
+            check("intake_steer_confirm_cmd", "confirm.py intake widget" in ctx, ctx)
+
+            # contract: design+tasks ownership, no more "don't write proposal".
+            ctx, _ = ctx_for("contract")
+            check("contract_steer_design", "design.md" in ctx, ctx)
+            check("contract_steer_tasks", "tasks.md" in ctx, ctx)
+            check("contract_steer_no_proposal_ban", "НЕ пиши" not in ctx, ctx)
+            check("contract_steer_confirm_cmd", "confirm.py contract widget" in ctx, ctx)
+
+            # plan stage: key removed from the steer dict -> silent no-op, no
+            # crash, even if a caller resolves "plan" as current (regression
+            # guard for the removed key).
+            ctx, result = ctx_for("plan")
+            check("no_plan_steer_silent", "additionalContext" not in result, result)
+
+            # implement: no longer claims "(plan готов)" — plan is not a stage.
+            ctx, _ = ctx_for("implement")
+            check("implement_steer_no_plan_ready", "(plan готов)" not in ctx, ctx)
+            check("implement_steer_contract_ready", "contract подтверждён" in ctx, ctx)
+        finally:
+            gate._stage.load_doc = orig_load_doc
+            gate._stage.stage_status = orig_stage_status
+            gate._stage.current_stage = orig_current_stage
+            gate._stage.active_slugs = orig_active_slugs
+
+        # current-is-None transition branch (locked-stage lookahead): only
+        # "contract" gets a dedicated steer now (intake -> contract), any other
+        # locked stage id (e.g. after plan's removal) falls through safely.
+        gate._stage.active_slugs = lambda: {"widget"}
+        gate._stage.load_doc = lambda: {"stages": []}
+        try:
+            gate._stage.current_stage = lambda status: None
+            gate._stage.stage_status = lambda slug, doc: [
+                {"id": "contract", "order": 1, "enterable": False}]
+            ctx = gate.run({"hook_event_name": "UserPromptSubmit",
+                            "prompt": "продолжай"}).get("additionalContext", "")
+            check("transition_intake_contract_confirm",
+                  "confirm.py intake widget" in ctx, ctx)
+            check("transition_intake_contract_proposal",
+                  "proposal.md" in ctx, ctx)
+
+            gate._stage.stage_status = lambda slug, doc: [
+                {"id": "implement", "order": 3, "enterable": False}]
+            result = gate.run({"hook_event_name": "UserPromptSubmit",
+                               "prompt": "продолжай"})
+            check("transition_other_locked_no_crash",
+                  result.get("decision") == "allow", result)
+        finally:
+            gate._stage.load_doc = orig_load_doc
+            gate._stage.stage_status = orig_stage_status
+            gate._stage.current_stage = orig_current_stage
+            gate._stage.active_slugs = orig_active_slugs
+
+
 def test_verdict_empty_command():
     gate = load_gate("gate_verdict")
     with fixture_root() as fix:
@@ -886,6 +976,7 @@ def main():
     test_lib()
     test_context_inject()
     test_context_inject_agents_md()
+    test_context_inject_steers()
     test_spec_structure()
     test_lint()
     test_build()

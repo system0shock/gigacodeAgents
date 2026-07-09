@@ -46,6 +46,33 @@ def check(name, condition, detail=""):
     print(f"ok: {name}")
 
 
+# Task 2: mirrors _stage.APPROVAL_ARTIFACTS -- the candidate paths a stage's
+# approval marker MAY bind to. Fixture helpers hash whichever of these exist
+# on disk at fixture-build time into a sha256_map, matching write_approval's
+# real behavior (a candidate is bound iff present; not every candidate is
+# required -- see _stage.approval_required for the flow-aware subset).
+_APPROVAL_CANDIDATES = {
+    "intake": ["docs/development/%s/intake.json",
+               "openspec/changes/%s/proposal.md"],
+    # tasks.md is presence-only (unbound/unfrozen): the implement loop must
+    # edit its checkboxes, so it is NOT a hash-bound candidate. contract.json +
+    # design.md stay bound.
+    "contract": ["docs/development/%s/contract.json",
+                 "openspec/changes/%s/design.md"],
+}
+
+
+def _sha256_map(tmp, stage, slug):
+    out = {}
+    for tmpl in _APPROVAL_CANDIDATES.get(stage, []):
+        rel = tmpl % slug
+        src = os.path.join(tmp, *rel.split("/"))
+        if os.path.isfile(src):
+            with open(src, "rb") as h:
+                out[rel] = hashlib.sha256(h.read()).hexdigest()
+    return out
+
+
 # Full predicate matrix — exercises every entry_requires type. The LIVE
 # stages.json defers plan->contract (WI-7); this fixture keeps it so the
 # predicate engine is proven end-to-end regardless of the shipped config.
@@ -101,13 +128,8 @@ def make_root(stages_obj, files=None, approvals=None):
         os.makedirs(adir, exist_ok=True)
         payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
                    "by": "test", "via": "cli"}
-        bound = {"intake": "docs/development/%s/intake.json" % slug,
-                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage, slug)
         with open(os.path.join(adir, stage + ".ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     return tmp
@@ -172,6 +194,19 @@ FULL_BUG = {"task_type": "bug", "repro": "POST /x 500", "expected": "200",
 
 def _intake_file(slug, obj):
     return {"docs/development/%s/intake.json" % slug: json.dumps(obj)}
+
+
+# Med-3 regression fix: intake_required.feature = [] (Task 1) moved the
+# understanding checkpoint's prose into proposal.md, but nothing validated
+# that prose -- an empty proposal.md passed intake unchecked. proposal.md
+# with substantive ## Why / ## What Changes sections, for fixtures that
+# need intake_complete to hold for a feature slug.
+PROPOSAL_OK = ("# Proposal\n\n## Why\nFraud slips through on checkout.\n\n"
+               "## What Changes\nBlock the card before capture.\n")
+
+
+def _proposal_file(slug, text):
+    return {"openspec/changes/%s/proposal.md" % slug: text}
 
 
 # WI-7/ADR-2: contract_complete predicate + plan<-contract re-enable.
@@ -241,10 +276,12 @@ def test_intake_complete():
     g = load_gate("gate_stage_order")
     contract = "docs/development/card/contract.json"
 
-    # complete feature intake + approval -> allow
+    # complete feature intake + approval -> allow (proposal.md substance
+    # required alongside intake.json's required fields, see Med-3 checks below)
     check("intake_feature_complete_allow",
           decide(g, contract, stages_obj=INTAKE_STAGES,
-                 files=_intake_file("card", FULL_FEATURE),
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK)),
                  approvals=[("intake", "card")]) == "allow")
 
     # complete bug intake + approval -> allow
@@ -294,7 +331,42 @@ def test_intake_complete():
     # a complete intake does not let the agent skip the human understanding ack
     check("intake_complete_no_approval_block",
           decide(g, contract, stages_obj=INTAKE_STAGES,
-                 files=_intake_file("card", FULL_FEATURE)) == "block")
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK))) == "block")
+
+    # Med-3: feature intake.json fields complete, but proposal.md exists with
+    # only a heading -- empty Why/What Changes -> block, reason names both
+    empty_proposal = "# Proposal\n\n## Why\n\n## What Changes\n"
+    res = decide_full(g, contract, stages_obj=INTAKE_STAGES,
+                      files=dict(_intake_file("card", FULL_FEATURE),
+                                 **_proposal_file("card", empty_proposal)),
+                      approvals=[("intake", "card")])
+    check("intake_complete_feature_requires_proposal_substance",
+          res["decision"] == "block", res)
+    check("intake_complete_feature_requires_proposal_substance_named",
+          "Why" in res.get("reason", "") and "What Changes" in res.get("reason", ""),
+          res)
+
+    # Med-3: proposal.md with real Why/What Changes content -> allow
+    check("intake_complete_feature_ok_with_substance",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=dict(_intake_file("card", FULL_FEATURE),
+                            **_proposal_file("card", PROPOSAL_OK)),
+                 approvals=[("intake", "card")]) == "allow")
+
+    # Med-3: proposal.md absent entirely for a feature slug -> block
+    check("intake_complete_feature_no_proposal_fails",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=_intake_file("card", FULL_FEATURE),
+                 approvals=[("intake", "card")]) == "block")
+
+    # Med-3 regression lock: bug has no proposal.md at all -- intake_complete
+    # must stay True for bug (its intake_required is triage fields, not prose;
+    # the substance check is feature-only, this branch is NOT touched)
+    check("intake_complete_bug_unchanged",
+          decide(g, contract, stages_obj=INTAKE_STAGES,
+                 files=_intake_file("card", FULL_BUG),
+                 approvals=[("intake", "card")]) == "allow")
 
 
 def test_frozen_after():
@@ -460,52 +532,124 @@ def test_matrix():
               ["decision"] == "allow")
 
 
-def test_live_stages_deferral():
-    """Lock the v1 decision: the SHIPPED stages.json defers plan->contract and
-    keeps the contract<-approval:intake human-stop."""
+def _load_live_stages():
     with open(os.path.join(ROOT, ".gigacode", "stages.json"), encoding="utf-8") as h:
-        data = json.load(h)
+        return json.load(h)
+
+
+def test_openspec_repartition():
+    """Task 1 (openspec phased checkpoints): proposal.md moves onto intake
+    (entry_requires: [] — authoring the proposal needs no prior approval);
+    design.md/tasks.md move onto contract, gated by the SAME approval:intake
+    that already guards contract.json. Exercised against the LIVE stages.json
+    so the actual shipped predicate wiring is proven, not just a synthetic
+    fixture."""
+    g = load_gate("gate_stage_order")
+    live = _load_live_stages()
+    design = "openspec/changes/card/design.md"
+    proposal = "openspec/changes/card/proposal.md"
+
+    # design.md (now owned by contract) without approval:intake -> block
+    check("design_no_intake_approval_block",
+          decide(g, design, stages_obj=live,
+                 files=_intake_file("card", {"task_type": "feature"})) == "block")
+
+    # design.md WITH approval:intake (intake.json filled + approved, proposal.md
+    # with substance so intake_complete holds for a feature slug) -> allow
+    check("design_with_intake_approval_allow",
+          decide(g, design, stages_obj=live,
+                 files=dict(_intake_file("card", {"task_type": "feature"}),
+                            **_proposal_file("card", PROPOSAL_OK)),
+                 approvals=[("intake", "card")]) == "allow")
+
+    # proposal.md (now owned by intake, entry_requires: []) -> allow, no
+    # approvals/artifacts needed at all (was gated behind approval:contract
+    # on the now-removed plan stage).
+    check("proposal_on_intake_allow",
+          decide(g, proposal, stages_obj=live) == "allow")
+
+
+def test_live_stages_repartition():
+    """Lock the Task-1 decision: the SHIPPED stages.json drops the dedicated
+    `plan` stage; its openspec globs are re-partitioned across intake
+    (proposal.md) and contract (design.md/tasks.md), each gated by that
+    stage's own entry_requires. Supersedes the old plan<-contract deferral
+    lock (test_live_stages_deferral)."""
+    data = _load_live_stages()
     by_id = {s["id"]: s for s in data["stages"]}
-    # WI-7: plan->contract is no longer deferred — the openspec proposal requires a
-    # substantive, human-approved contract (scope freeze).
-    plan_reqs = by_id["plan"]["entry_requires"]
-    check("live_plan_requires_contract_complete",
-          any(p.get("type") == "contract_complete" for p in plan_reqs), plan_reqs)
-    check("live_plan_requires_contract_approval",
-          {"type": "approval", "stage": "contract"} in plan_reqs, plan_reqs)
+    check("live_plan_stage_dropped", "plan" not in by_id, sorted(by_id))
+
+    intake_writes = by_id["intake"]["writes"]
+    check("live_proposal_on_intake",
+          "openspec/changes/*/proposal.md" in intake_writes, intake_writes)
+    check("live_intake_entry_requires_empty",
+          by_id["intake"]["entry_requires"] == [], by_id["intake"]["entry_requires"])
+
+    contract_writes = by_id["contract"]["writes"]
+    check("live_design_on_contract",
+          "openspec/changes/*/design.md" in contract_writes, contract_writes)
+    check("live_tasks_on_contract",
+          "openspec/changes/*/tasks.md" in contract_writes, contract_writes)
+    check("live_contract_requires_intake_approval",
+          {"type": "approval", "stage": "intake"} in by_id["contract"]["entry_requires"])
+    check("live_contract_requires_intake_complete",
+          any(p.get("type") == "intake_complete"
+              for p in by_id["contract"]["entry_requires"]))
     check("live_contract_required_fields",
           isinstance(data.get("contract_required"), list) and data["contract_required"],
           data.get("contract_required"))
-    # WI-8: the live contract artifact is frozen after approval:contract.
+
+    # WI-8: the contract artifact AND the openspec authoring artifacts it now
+    # governs are all frozen after their owning approval.
+    frozen = {(r.get("glob"), r.get("approval")) for r in data.get("frozen_after", [])}
     check("live_contract_frozen_after_approval",
-          any("contract.json" in r.get("glob", "") and r.get("approval") == "contract"
-              for r in data.get("frozen_after", [])),
-          data.get("frozen_after"))
-    check("live_contract_requires_intake_approval",
-          {"type": "approval", "stage": "intake"} in by_id["contract"]["entry_requires"])
+          ("docs/development/*/contract.json", "contract") in frozen, frozen)
+    check("live_proposal_frozen_after_intake",
+          ("openspec/changes/*/proposal.md", "intake") in frozen, frozen)
+    check("live_design_frozen_after_contract",
+          ("openspec/changes/*/design.md", "contract") in frozen, frozen)
+    # tasks.md is presence-only: NOT frozen (the implement loop edits its
+    # checkboxes). Variant A of the whole-branch fix.
+    check("live_tasks_not_frozen_after_contract",
+          ("openspec/changes/*/tasks.md", "contract") not in frozen, frozen)
+
     check("live_delivery_requires_verdict_pass",
           any(p.get("type") == "verdict_pass"
               for p in by_id["delivery"]["entry_requires"]))
-    # WI-11: verdict.json is machine-owned (agent writes blocked); the verify
-    # stage no longer governs an agent-written artifact (gate_verdict produces it).
+    # WI-11: verdict.json/repro.json stay machine-owned; apply-ready.json joins
+    # them (materialization gate itself is a later task in this track).
     g = load_gate("gate_stage_order")
     check("live_verdict_machine_owned",
           any("verdict.json" in glob for glob in data.get("machine_owned", [])),
+          data.get("machine_owned"))
+    check("live_repro_machine_owned",
+          any("repro.json" in glob for glob in data.get("machine_owned", [])),
+          data.get("machine_owned"))
+    check("live_apply_ready_machine_owned",
+          any("apply-ready.json" in glob for glob in data.get("machine_owned", [])),
           data.get("machine_owned"))
     check("live_verdict_agent_write_blocked",
           g.run({"hook_event_name": "PreToolUse", "tool_name": "Edit",
                  "tool_input": {"file_path": "docs/development/x/verdict.json"}})["decision"]
           == "block")
-    # WI-20: the live contract stage gates on intake completeness, and the
-    # required-field map covers both task types.
-    check("live_contract_requires_intake_complete",
-          any(p.get("type") == "intake_complete"
-              for p in by_id["contract"]["entry_requires"]))
+
+    # WI-20/Task-1: feature's intake-required prose moved to proposal.md, so
+    # intake_required.feature is now empty (task_type alone still resolves a
+    # required set / fail-closed on unknown types); bug's triage fields stay.
     req = data.get("intake_required", {})
-    check("live_intake_required_feature",
-          isinstance(req.get("feature"), list) and req["feature"], req)
+    check("live_intake_required_feature_empty",
+          req.get("feature") == [], req)
     check("live_intake_required_bug",
           isinstance(req.get("bug"), list) and req["bug"], req)
+
+    # implement now enters on approval:contract (tasks.md ownership moved off
+    # the removed plan stage); the bug-tier red-fact overrides are untouched.
+    check("live_implement_requires_contract_approval",
+          {"type": "approval", "stage": "contract"} in by_id["implement"]["entry_requires"],
+          by_id["implement"]["entry_requires"])
+    check("live_implement_overrides_preserved",
+          len(by_id["implement"].get("entry_requires_overrides", [])) == 2,
+          by_id["implement"].get("entry_requires_overrides"))
 
 
 def test_confirm_is_agent_blocked():
@@ -642,18 +786,36 @@ def _git_fixture(files=None, approvals=None):
         os.makedirs(ad, exist_ok=True)
         payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
                    "by": "test", "via": "cli"}
-        bound = {"intake": "docs/development/%s/intake.json" % slug,
-                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage, slug)
         with open(os.path.join(ad, stage + ".ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     subprocess.run(["git", "init", "-q"], cwd=tmp,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return tmp
+
+
+def _stop_and_read_ar(gate, slug, files=None, approvals=None, openspec_missing=True):
+    """Run a Stop event over a _git_fixture tree and read back the
+    materialized docs/development/<slug>/apply-ready.json (Task 5), if any.
+    openspec_missing redirects OPENSPEC_BIN to a nonexistent binary so
+    _apply_ready falls back to the deterministic plain tasks.md check (same
+    trick as test_apply_ready) -- no dependency on a real openspec install."""
+    tmp = _git_fixture(files=files, approvals=approvals)
+    if openspec_missing:
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+    try:
+        with root_at(tmp):
+            out = gate.run({"hook_event_name": "Stop"})
+            ar_path = os.path.join(tmp, "docs", "development", slug, "apply-ready.json")
+            data = None
+            if os.path.isfile(ar_path):
+                with open(ar_path, "r", encoding="utf-8") as h:
+                    data = json.load(h)
+            return out, data
+    finally:
+        if openspec_missing:
+            os.environ.pop("OPENSPEC_BIN", None)
 
 
 def test_stop_invariant():
@@ -684,9 +846,18 @@ def test_stop_invariant():
     _stop_code = "class X"
     _stop_tree = {"src/cards/X.kt":
                   hashlib.sha256(_stop_code.encode("utf-8")).hexdigest()}
+    # Task 4: apply-ready now real -- a "complete honest end-state" for an
+    # openspec-flow slug needs a tasks.md too (else Stop blocks on
+    # apply-ready). Real checkbox items (not just a heading) so this stays
+    # 'allow' both when the openspec CLI is installed (state:ready needs
+    # actual pending tasks, confirmed against the live CLI) and when it is
+    # not (fallback is a plain tasks.md file_exists check).
+    _stop_tasks = "# Tasks\n\n- [ ] Implement\n- [ ] Test\n"
     check("stop_delivery_in_order_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
+                             "openspec/changes/card/proposal.md": PROPOSAL_OK,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
+                             "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": _stop_code,
                              "docs/development/card/pr-summary.md": "done",
                              "docs/development/card/verdict.json":
@@ -698,10 +869,14 @@ def test_stop_invariant():
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
                              "src/cards/X.kt": "class X"},
                       approvals=[("intake", "card")]) == "block")
-    # source in an approved contract's scope -> allow
+    # source in an approved contract's scope -> allow. Task 4: needs a
+    # ready tasks.md too now (apply-ready), isolated from the scope concern
+    # this case is about.
     check("stop_source_in_scope_allow",
           stop_decide(files={"docs/development/card/intake.json": _STOP_FEAT,
+                             "openspec/changes/card/proposal.md": PROPOSAL_OK,
                              "docs/development/card/contract.json": _STOP_CONTRACT,
+                             "openspec/changes/card/tasks.md": _stop_tasks,
                              "src/cards/X.kt": "class X"},
                       approvals=[("intake", "card"), ("contract", "card")]) == "allow")
     # source OUTSIDE the contract scope -> block
@@ -714,21 +889,246 @@ def test_stop_invariant():
     check("stop_no_task_allow", stop_decide() == "allow")
 
 
+# Task 4: apply-ready -- "plan must exist before code" made real. An
+# openspec-flow slug (feature, or bug Tier 2) with changed production code
+# inside its APPROVED contract scope must have an apply-ready openspec change
+# (a valid tasks.md); otherwise Stop blocks. Shells to the openspec CLI ONLY
+# from _stop_invariant (never predicate_holds -- read-only contract B1); the
+# CLI-unavailable path is exercised here (same OPENSPEC_BIN-to-a-missing-path
+# trick as test_gates.py::test_spec_structure), which falls back to a plain
+# tasks.md file_exists check.
+_APPLY_READY_FEAT_FILES = {
+    "docs/development/card/intake.json": _STOP_FEAT,
+    "openspec/changes/card/proposal.md": PROPOSAL_OK,
+    "docs/development/card/contract.json": _STOP_CONTRACT,
+}
+# Bug Tier 0/1 has no openspec change at all (it is gated by red-fact, see
+# test_bug_flow.py) -- apply-ready must stay silent for it even with an
+# approved contract and changed in-scope production code. An 'implement'
+# stage (mirroring the live stages.json bug-flow shape) must be present too:
+# the merged red-evidence Stop-invariant (_implement_stage) looks it up to
+# gate Tier 0/1 prod writes on red_fact (+ diagnosis.md for Tier 1), and a
+# missing stage now fails CLOSED ("'implement' стадия отсутствует") rather
+# than silently no-op'ing -- so this fixture needs it to exercise the
+# red-fact-not-apply-ready assertion below instead of tripping that
+# structural guard.
+_APPLY_READY_BUG_STAGES = dict(
+    STOP_STAGES,
+    intake_required=dict(STOP_STAGES["intake_required"], bug=[]),
+    stages=STOP_STAGES["stages"] + [
+        {
+            "id": "implement",
+            "order": 3,
+            "writes": [],
+            "entry_requires": [{"type": "approval", "stage": "contract"}],
+            "entry_requires_overrides": [
+                {"when": {"task_type": ["bug"], "tier_max": 0},
+                 "entry_requires": [
+                     {"type": "red_fact",
+                      "artifact": "docs/development/<slug>/repro.json"}]},
+                {"when": {"task_type": ["bug"], "tier_max": 1},
+                 "entry_requires": [
+                     {"type": "red_fact",
+                      "artifact": "docs/development/<slug>/repro.json"},
+                     {"type": "file_exists",
+                      "artifact": "docs/development/<slug>/diagnosis.md"}]},
+            ],
+        },
+    ],
+)
+_APPLY_READY_BUG_INTAKE = json.dumps({
+    "task_type": "bug", "behavior_change": False,
+    "expected_basis": "obvious-defect", "expected_ref": "ref",
+    "root_cause_status": "identified", "repro_status": "reproduced"})
+_APPLY_READY_BUG_CONTRACT = json.dumps({"scope_globs": ["src/bugs/**"], "modules": ["bugs"]})
+
+
+def test_apply_ready():
+    g = load_gate("gate_stage_order")
+    orig_changed = g._lib.changed_code_files
+    orig_active = g._stage.active_slugs
+
+    def patch_git(changed, slugs):
+        g._lib.changed_code_files = lambda: changed
+        g._stage.active_slugs = lambda: set(slugs)
+
+    try:
+        # CLI unavailable (OPENSPEC_BIN -> nonexistent binary), tasks.md
+        # absent -> fallback says 'blocked', Stop blocks naming apply-ready.
+        tmp = make_root(stages_obj=STOP_STAGES, files=_APPLY_READY_FEAT_FILES,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+        try:
+            with root_at(tmp):
+                patch_git(["src/cards/X.kt"], ["card"])
+                out = g.run({"hook_event_name": "Stop"})
+                check("apply_ready_fallback_blocks_without_tasks",
+                      out["decision"] == "block"
+                      and "apply-ready" in out.get("reason", ""), out)
+        finally:
+            os.environ.pop("OPENSPEC_BIN", None)
+
+        # same, but tasks.md IS present -> fallback says 'ready', no
+        # apply-ready block (other Stop checks are satisfied by this fixture,
+        # same as stop_source_in_scope_allow above, so the whole Stop allows).
+        files_with_tasks = dict(_APPLY_READY_FEAT_FILES, **{
+            "openspec/changes/card/tasks.md": "# Tasks\n"})
+        tmp = make_root(stages_obj=STOP_STAGES, files=files_with_tasks,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+        try:
+            with root_at(tmp):
+                patch_git(["src/cards/X.kt"], ["card"])
+                out = g.run({"hook_event_name": "Stop"})
+                check("apply_ready_fallback_allows_with_tasks",
+                      out["decision"] == "allow", out)
+        finally:
+            os.environ.pop("OPENSPEC_BIN", None)
+
+        # bug Tier 0/1: approved contract + in-scope changed code + a valid
+        # red-fact (the predicate that DOES gate this flow) -> allow, and
+        # apply-ready never even mentioned (it does not apply to this flow).
+        bug_code = "class Y"
+        bug_digest = hashlib.sha256(bug_code.encode("utf-8")).hexdigest()
+        bug_files = {
+            "docs/development/bug1/intake.json": _APPLY_READY_BUG_INTAKE,
+            "docs/development/bug1/contract.json": _APPLY_READY_BUG_CONTRACT,
+            "src/bugs/Y.kt": bug_code,
+            "docs/development/bug1/repro.json": json.dumps(
+                {"result": "red", "tree": {"src/bugs/Y.kt": bug_digest}}),
+        }
+        tmp = make_root(stages_obj=_APPLY_READY_BUG_STAGES, files=bug_files,
+                        approvals=[("intake", "bug1"), ("contract", "bug1")])
+        with root_at(tmp):
+            patch_git(["src/bugs/Y.kt"], ["bug1"])
+            out = g.run({"hook_event_name": "Stop"})
+            check("bug_tier01_not_apply_ready_gated",
+                  out["decision"] == "allow"
+                  and "apply-ready" not in out.get("reason", ""), out)
+    finally:
+        g._lib.changed_code_files = orig_changed
+        g._stage.active_slugs = orig_active
+
+
+def test_apply_ready_state_all_done_allow():
+    """`openspec instructions apply --json` can report state "all_done" (all
+    tasks [x], change ready to archive) -- that IS a valid plan, not an
+    unstarted one, so it must be treated as apply-ready, not blocked. Stubs
+    gate_spec_structure.openspec_instructions directly (module-attribute
+    monkeypatch, same seam _apply_ready calls through) since exercising the
+    real "ready"/"all_done" CLI states (vs. the CLI-unavailable fallback
+    covered by test_apply_ready) needs no subprocess at all."""
+    g = load_gate("gate_stage_order")
+    orig_changed = g._lib.changed_code_files
+    orig_active = g._stage.active_slugs
+    orig_instructions = g.gate_spec_structure.openspec_instructions
+    try:
+        g._lib.changed_code_files = lambda: ["src/cards/X.kt"]
+        g._stage.active_slugs = lambda: {"card"}
+        g.gate_spec_structure.openspec_instructions = (
+            lambda artifact, slug: {"state": "all_done"})
+        tmp = make_root(stages_obj=STOP_STAGES, files=_APPLY_READY_FEAT_FILES,
+                        approvals=[("intake", "card"), ("contract", "card")])
+        with root_at(tmp):
+            out = g.run({"hook_event_name": "Stop"})
+            check("apply_ready_state_all_done_allow",
+                  out["decision"] == "allow", out)
+    finally:
+        g._lib.changed_code_files = orig_changed
+        g._stage.active_slugs = orig_active
+        g.gate_spec_structure.openspec_instructions = orig_instructions
+
+
+# Task 5: Stop materializes docs/development/<slug>/apply-ready.json (a
+# machine-owned read-model artifact, same pattern as verdict.json) so the web
+# observer/projection can show apply-ready status without a subprocess (B1).
+# Production code need not have changed -- an openspec-flow slug with an
+# approved contract is materialized as soon as that approval exists, so the
+# observer can show "plan ready for implement" right after contract confirm.
+_AR_FILES = {
+    "docs/development/card/intake.json": _STOP_FEAT,
+    "openspec/changes/card/proposal.md": PROPOSAL_OK,
+    "docs/development/card/contract.json": _STOP_CONTRACT,
+    "openspec/changes/card/tasks.md": "# Tasks\n\n- [ ] Implement\n",
+}
+_AR_APPROVALS = [("intake", "card"), ("contract", "card")]
+
+
+def test_apply_ready_materialized_on_stop():
+    g = load_gate("gate_stage_order")
+    out, data = _stop_and_read_ar(g, "card", files=_AR_FILES, approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_allow", out["decision"] == "allow", out)
+    check("apply_ready_materialize_present", data is not None, data)
+    check("apply_ready_materialize_ready", data and data.get("state") == "ready", data)
+    tasks_sha = hashlib.sha256(
+        _AR_FILES["openspec/changes/card/tasks.md"].encode("utf-8")).hexdigest()
+    check("apply_ready_materialize_tree",
+          data and data.get("tree") == {"openspec/changes/card/tasks.md": tasks_sha},
+          data)
+
+
+def test_apply_ready_materialized_blocked():
+    g = load_gate("gate_stage_order")
+    files_no_tasks = {k: v for k, v in _AR_FILES.items()
+                      if k != "openspec/changes/card/tasks.md"}
+    out, data = _stop_and_read_ar(g, "card", files=files_no_tasks,
+                                  approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_blocked_state",
+          data and data.get("state") == "blocked", data)
+    check("apply_ready_materialize_blocked_empty_tree",
+          data and data.get("tree") == {}, data)
+
+
+def test_apply_ready_agent_write_blocked():
+    g = load_gate("gate_stage_order")
+    mo = {"version": 1,
+          "machine_owned": ["docs/development/*/apply-ready.json"],
+          "stages": [{"id": "delivery", "order": 0,
+                      "writes": ["docs/development/*/pr-summary.md"],
+                      "entry_requires": []}]}
+    check("apply_ready_agent_write_blocked",
+          decide(g, "docs/development/card/apply-ready.json", stages_obj=mo) == "block")
+
+
+def test_apply_ready_materialized_even_when_stop_blocks():
+    g = load_gate("gate_stage_order")
+    files_premature = dict(_AR_FILES,
+                           **{"docs/development/card/pr-summary.md": "done"})
+    out, data = _stop_and_read_ar(g, "card", files=files_premature,
+                                  approvals=_AR_APPROVALS)
+    check("apply_ready_materialize_stop_blocks", out["decision"] == "block", out)
+    check("apply_ready_materialize_survives_block",
+          data and data.get("state") == "ready", data)
+
+
+def test_no_materialize_without_contract_approval():
+    g = load_gate("gate_stage_order")
+    out, data = _stop_and_read_ar(g, "card", files=_AR_FILES,
+                                  approvals=[("intake", "card")])
+    check("no_materialize_without_contract_approval", data is None, data)
+
+
 def test_marker_hash_binding():
-    """P2.1: маркер валиден только пока sha256 совпадает с текущим артефактом."""
+    """P2.1: маркер валиден только пока sha256 (теперь sha256_map, Task 2)
+    совпадает с текущим артефактом. task_type НЕ 'feature', чтобы
+    approval_required("intake", ...) не требовал proposal.md -- этот тест
+    про базовый hash-binding одного bound-артефакта, не про flow-aware набор
+    (см. test_marker_list_binding для списков)."""
     st = load_gate("_stage")
     confirm = load_hook("confirm")
-    intake = '{"task_type": "feature", "scope_intent": "x"}'
+    intake = '{"scope_intent": "x"}'
     tmp = make_root(stages_obj=FULL_STAGES,
                     files={"docs/development/card/intake.json": intake})
     try:
         with root_at(tmp):
-            # write_approval добавляет sha256 текущего файла
+            # write_approval добавляет sha256_map текущего файла
             rel = confirm.write_approval("intake", "card")[0]
             with open(os.path.join(tmp, rel), encoding="utf-8") as h:
                 data = json.load(h)
             expect = hashlib.sha256(intake.encode("utf-8")).hexdigest()
-            check("wa_sha256_written", data.get("sha256") == expect, data)
+            check("wa_sha256_written",
+                  data.get("sha256_map") ==
+                  {"docs/development/card/intake.json": expect}, data)
             check("mv_fresh_valid", st.marker_valid("card", "intake") is True)
             # файл изменился -> маркер невалиден (slug-reuse закрыт)
             p = os.path.join(tmp, "docs", "development", "card", "intake.json")
@@ -819,6 +1219,168 @@ def test_marker_legacy_and_missing_artifact():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_marker_list_binding():
+    """Task 2: approval markers bind to a LIST of candidate artifacts
+    (_stage.APPROVAL_ARTIFACTS), not a single path. Editing ANY bound member
+    re-arms the checkpoint; a present-but-not-required candidate (soft
+    member, e.g. design.md on contract) does not need to exist to confirm,
+    and appearing later does not retroactively bind it."""
+    st = load_gate("_stage")
+    confirm = load_hook("confirm")
+
+    # marker_over_list: contract.json + design.md present (feature flow) ->
+    # confirm binds both; editing either invalidates the marker. (tasks.md is
+    # presence-only now -- unbound -- so design.md is the second bound member.)
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/design.md": "# Design\n",
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            rel = confirm.write_approval("contract", "card")[0]
+            with open(os.path.join(tmp, rel), encoding="utf-8") as h:
+                data = json.load(h)
+            check("marker_over_list_two_entries",
+                  set(data.get("sha256_map", {})) ==
+                  {"docs/development/card/contract.json",
+                   "openspec/changes/card/design.md"}, data)
+            check("marker_over_list_tasks_not_bound",
+                  "openspec/changes/card/tasks.md"
+                  not in data.get("sha256_map", {}), data)
+            check("marker_over_list_valid",
+                  st.marker_valid("card", "contract") is True)
+            with open(os.path.join(tmp, "openspec", "changes", "card", "design.md"),
+                      "w", encoding="utf-8") as h:
+                h.write("# Design\nedited\n")
+            check("marker_over_list_edit_invalidates",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # design_soft_member: contract.json present, design.md absent at confirm
+    # time -> confirm does not raise, marker valid. Creating design.md
+    # afterwards does NOT retroactively invalidate the marker (it was never
+    # bound); editing contract.json (a bound member) does.
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            confirm.write_approval("contract", "card")
+            check("design_soft_member_confirm_ok",
+                  st.marker_valid("card", "contract") is True)
+            design_path = os.path.join(tmp, "openspec", "changes", "card", "design.md")
+            with open(design_path, "w", encoding="utf-8") as h:
+                h.write("# Design\n")
+            check("design_soft_member_still_valid_after_create",
+                  st.marker_valid("card", "contract") is True)
+            contract_path = os.path.join(tmp, "docs", "development", "card", "contract.json")
+            with open(contract_path, "w", encoding="utf-8") as h:
+                h.write('{"scope_globs": ["src/**"], "modules": ["m"], "x": 1}')
+            check("design_soft_member_bound_edit_invalidates",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # old_single_sha_marker_invalid: a pre-list marker carrying a singular
+    # `sha256` field (no sha256_map) is invalid -> one-time forced re-confirm.
+    tmp = make_root(stages_obj=FULL_STAGES, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json": '{"scope_globs": ["src/**"], "modules": ["m"]}'})
+    try:
+        with root_at(tmp):
+            cpath = os.path.join(tmp, "docs", "development", "card", "contract.json")
+            with open(cpath, "rb") as h:
+                digest = hashlib.sha256(h.read()).hexdigest()
+            adir = os.path.join(tmp, ".gigacode", "approvals", "card")
+            os.makedirs(adir, exist_ok=True)
+            with open(os.path.join(adir, "contract.ok"), "w", encoding="utf-8") as h:
+                json.dump({"stage": "contract", "slug": "card",
+                           "via": "cli", "sha256": digest}, h)
+            check("old_single_sha_marker_invalid",
+                  st.marker_valid("card", "contract") is False)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_tasks_presence_only():
+    """Whole-branch fix (variant A): tasks.md is presence-only for an
+    openspec-flow contract -- it must EXIST to confirm the contract (a plan
+    with tasks was approved), but it is NOT hash-bound and NOT frozen, so the
+    implement loop can tick its checkboxes without re-arming the checkpoint or
+    invalidating approval:contract."""
+    g = load_gate("gate_stage_order")
+    confirm = load_hook("confirm")
+    live = _load_live_stages()
+
+    # tasks_edit_allowed_during_implement: a feature with intake+contract
+    # approved. Editing tasks.md is a contract-stage write (its writes-glob
+    # still owns tasks.md) gated only by approval:intake + intake_complete
+    # (both hold), and tasks.md is no longer in frozen_after -> allow. And
+    # actually editing it on disk leaves approval:contract valid (unbound).
+    # proposal.md carries real Why/What Changes so intake_complete's Med-3
+    # substance check holds too.
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/design.md": "# Design\n",
+        "openspec/changes/card/tasks.md": "# Tasks\n- [ ] a\n"},
+        approvals=[("intake", "card"), ("contract", "card")])
+    try:
+        with root_at(tmp):
+            check("tasks_edit_allowed_during_implement",
+                  g.run(ev("openspec/changes/card/tasks.md"))["decision"] == "allow",
+                  g.run(ev("openspec/changes/card/tasks.md")).get("reason", ""))
+            st = load_gate("_stage")
+            check("tasks_presence_contract_marker_valid_before",
+                  st.marker_valid("card", "contract") is True)
+            # tick a checkbox on disk -> marker stays valid (tasks.md unbound)
+            with open(os.path.join(tmp, "openspec", "changes", "card", "tasks.md"),
+                      "w", encoding="utf-8") as h:
+                h.write("# Tasks\n- [x] a\n")
+            check("tasks_edit_keeps_contract_marker_valid",
+                  st.marker_valid("card", "contract") is True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # confirm_contract_requires_tasks_present (feature): tasks.md must exist to
+    # confirm contract (presence-only), but is never hash-bound.
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}'})
+    try:
+        with root_at(tmp):
+            try:
+                confirm.write_approval("contract", "card")
+                check("confirm_contract_requires_tasks_present", False,
+                      "expected ValueError (no tasks.md)")
+            except ValueError:
+                check("confirm_contract_requires_tasks_present", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    tmp = make_root(stages_obj=live, files={
+        "docs/development/card/intake.json": json.dumps({"task_type": "feature"}),
+        "docs/development/card/contract.json":
+            '{"scope_globs": ["src/**"], "modules": ["m"]}',
+        "openspec/changes/card/tasks.md": "# Tasks\n"})
+    try:
+        with root_at(tmp):
+            made = confirm.write_approval("contract", "card")
+            check("confirm_contract_with_tasks_ok", len(made) == 1, made)
+            marker = json.load(open(os.path.join(tmp, made[0]), encoding="utf-8"))
+            check("confirm_contract_tasks_not_in_map",
+                  "openspec/changes/card/tasks.md"
+                  not in marker.get("sha256_map", {}), marker)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_matrix()
     test_intake_complete()
@@ -826,12 +1388,22 @@ def main():
     test_frozen_after()
     test_machine_owned()
     test_stop_invariant()
-    test_live_stages_deferral()
+    test_apply_ready()
+    test_apply_ready_state_all_done_allow()
+    test_apply_ready_materialized_on_stop()
+    test_apply_ready_materialized_blocked()
+    test_apply_ready_agent_write_blocked()
+    test_apply_ready_materialized_even_when_stop_blocks()
+    test_no_materialize_without_contract_approval()
+    test_openspec_repartition()
+    test_live_stages_repartition()
     test_confirm_is_agent_blocked()
     test_confirm_records_marker()
     test_write_approval_api()
     test_marker_hash_binding()
     test_marker_legacy_and_missing_artifact()
+    test_marker_list_binding()
+    test_tasks_presence_only()
     test_verdict_freshness()
     test_verdict_legacy_no_tree()
     print(f"\nAll {PASSED} stage_order checks passed")

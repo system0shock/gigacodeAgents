@@ -284,13 +284,15 @@
       <p class="lead">Intake и план живут в главной сессии (вопросы пользователю задаёт только она). В <code>plan-only</code> конвейер останавливается на <b style="color:var(--ink)">STOP</b> — кода ещё нет.</p>
     </div>
     <div class="pipe">
-      <div class="step" style="animation-delay:.05s"><div class="k">главная сессия</div><div class="t">intake</div><div class="d">Тип задачи, режим, слаг, скоуп, недостающие вводные — спрашивает только главная сессия.</div></div>
+      <div class="step" style="animation-delay:.05s"><div class="k">главная сессия</div><div class="t">intake</div><div class="d">Тип задачи, режим, слаг, скоуп, недостающие вводные + OpenSpec <code>proposal.md</code>/дельты — спрашивает только главная сессия.</div></div>
       <div class="arrow">→</div>
-      <div class="step" style="animation-delay:.12s"><div class="k">субагент</div><div class="t">repo-context</div><div class="d">Project intelligence + карта влияния, включая потоки событий producer → topic → consumer.</div></div>
+      <div class="step stop" style="animation-delay:.1s"><div class="k">человек</div><div class="t">⛔ STOP</div><div class="d"><code>confirm.py intake</code>.</div></div>
       <div class="arrow">→</div>
-      <div class="step" style="animation-delay:.19s"><div class="k">спека</div><div class="t">OpenSpec propose</div><div class="d">change с proposal / design / tasks / дельтами. Не идёт в работу без <code>--strict</code>.</div></div>
+      <div class="step" style="animation-delay:.15s"><div class="k">субагент</div><div class="t">repo-context</div><div class="d">Project intelligence + карта влияния, включая потоки событий producer → topic → consumer.</div></div>
       <div class="arrow">→</div>
-      <div class="step stop" style="animation-delay:.26s"><div class="k">plan-only</div><div class="t">⛔ STOP</div><div class="d">Граница плана. Дальше — только в режиме implement, по согласованию.</div></div>
+      <div class="step" style="animation-delay:.2s"><div class="k">контракт</div><div class="t">contract</div><div class="d">Заморозка scope + OpenSpec <code>design.md</code>/<code>tasks.md</code>. Не идёт в работу без <code>--strict</code>.</div></div>
+      <div class="arrow">→</div>
+      <div class="step stop" style="animation-delay:.26s"><div class="k">человек</div><div class="t">⛔ STOP</div><div class="d"><code>confirm.py contract</code>. Граница плана — дальше только в режиме implement.</div></div>
       <div class="arrow">→</div>
       <div class="step" style="animation-delay:.33s"><div class="k">субагент</div><div class="t">coder</div><div class="d">Точечные правки. Search Before Create перед каждым новым символом.</div></div>
       <div class="arrow">→</div>
@@ -329,13 +331,17 @@
         <div class="fevent"><span class="fk">главная сессия</span><span class="ft">Intake</span></div>
         <div class="fgates"><span class="gate h">👤 уточнение вводных у пользователя</span></div>
       </div>
-      <div class="frow" style="animation-delay:.22s">
-        <div class="fevent"><span class="fk">plan-only</span><span class="ft">OpenSpec propose</span></div>
+      <div class="frow" style="animation-delay:.2s">
+        <div class="fevent"><span class="fk">intake</span><span class="ft">OpenSpec propose · proposal.md</span></div>
+        <div class="fgates"><span class="gate h">👤 confirm.py intake</span></div>
+      </div>
+      <div class="frow" style="animation-delay:.24s">
+        <div class="fevent"><span class="fk">contract</span><span class="ft">OpenSpec propose · design/tasks.md</span></div>
         <div class="fgates"><span class="gate q">🛑 <b>validate --strict</b> · BLOCK невалидной спеки</span></div>
       </div>
       <div class="frow stoprow" style="animation-delay:.28s">
-        <div class="fevent"><span class="fk">граница плана</span><span class="ft">⛔ STOP → implement</span></div>
-        <div class="fgates"><span class="gate h">👤 согласование плана перед правками кода</span></div>
+        <div class="fevent"><span class="fk">граница контракта</span><span class="ft">⛔ STOP → implement</span></div>
+        <div class="fgates"><span class="gate h">👤 confirm.py contract перед правками кода</span></div>
       </div>
       <div class="frow" style="animation-delay:.34s">
         <div class="fevent"><span class="fk">PreToolUse</span><span class="ft">Bash / Shell</span></div>
@@ -424,7 +430,7 @@
       <div>
         <h3 style="font-size:17px;margin-bottom:14px;color:var(--accent)">📐 Жизненный цикл спеки</h3>
         <div class="pipe" style="flex-direction:column;gap:10px">
-          <div class="step" style="min-width:auto;animation-delay:.05s"><div class="t" style="margin-top:0">/opsx:propose</div><div class="d">change в <code>openspec/changes/&lt;id&gt;/</code>: proposal, design, tasks, дельты требований</div></div>
+          <div class="step" style="min-width:auto;animation-delay:.05s"><div class="t" style="margin-top:0">/opsx:propose</div><div class="d">change в <code>openspec/changes/&lt;id&gt;/</code>, в две фазы: proposal + дельты на intake, design + tasks на contract</div></div>
           <div class="step" style="min-width:auto;animation-delay:.12s"><div class="t" style="margin-top:0">validate --strict</div><div class="d">не идёт в работу, пока валидация не зелёная</div></div>
           <div class="step" style="min-width:auto;animation-delay:.19s"><div class="t" style="margin-top:0">/opsx:apply → archive</div><div class="d">после мержа change архивируется в <code>openspec/specs/</code></div></div>
         </div>

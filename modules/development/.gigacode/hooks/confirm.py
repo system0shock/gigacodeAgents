@@ -4,9 +4,11 @@
 Writes an approval marker the AGENT cannot create (.gigacode/** is blocked for
 agent writes/commands by git_guard), so approval cannot be self-granted (P6).
 v1 marker is a timestamped JSON file; for bound stages (see
-_stage.APPROVAL_ARTIFACTS) it also carries a sha256 of the approved artifact
-(P2.1), so editing the artifact — or reusing the slug for a new task — makes
-the marker invalid at _stage.marker_valid without any second write.
+_stage.APPROVAL_ARTIFACTS) it also carries a sha256_map of every candidate
+artifact PRESENT at confirm time (Task 2), so editing any of them — or
+reusing the slug for a new task — makes the marker invalid at
+_stage.marker_valid without any second write. Which candidates are REQUIRED
+(vs. bound-only-if-present) is flow-aware: see _stage.approval_required.
 
 Usage:  python .gigacode/hooks/confirm.py <stage> <slug>
 """
@@ -92,17 +94,42 @@ def write_approval(stage, slug, via="cli"):
     if not slug.replace("-", "").replace("_", "").isalnum():
         raise ValueError("invalid slug")
     collapse = _bug_scope(slug) if stage == "intake" else None  # may raise
-    target = _stage.approval_artifact(stage, slug)
-    sha = None
-    if target is not None:
-        if not os.path.isfile(target):
-            raise ValueError(
-                "нет артефакта для подтверждения (%s) — подтверждать нечего"
-                % os.path.relpath(target, _root()))
-        sha = _lib.file_sha256(target)
-        if sha is None:
-            raise ValueError("артефакт не читается: %s" % target)
+    # tasks.md: presence-only for an openspec-flow contract (feature OR bug
+    # Tier 2). The plan (tasks) must EXIST to confirm the contract, but tasks.md
+    # is NOT added to sha_map -- it is unbound/unfrozen so the implement loop can
+    # tick its checkboxes. bug Tier 0/1 (collapse path) has no openspec change,
+    # so the "feature or Tier 2" guard skips them.
+    if stage == "contract":
+        ttype, tier = _stage.flow_profile(slug)
+        if ttype == "feature" or (ttype == "bug" and tier == 2):
+            tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
+            if not os.path.isfile(tasks):
+                raise ValueError(
+                    "нет openspec/changes/%s/tasks.md — план (задачи) не готов, "
+                    "подтверждать contract нечего" % slug)
     root = _root()
+    # Task 2: the marker binds to a LIST of candidate artifacts. A candidate
+    # is bound (hashed into sha256_map) whenever it exists on disk; it is
+    # REQUIRED (missing -> ValueError) only when approval_required says so for
+    # this slug's flow (feature vs bug, see _stage.approval_required).
+    bound = [rel.replace("<slug>", slug)
+             for rel in _stage.approval_candidates(stage, slug)]
+    required = set(_stage.approval_required(stage, slug))
+    sha_map = {}
+    for rel in bound:
+        abspath = os.path.join(root, *rel.split("/"))
+        if os.path.isfile(abspath):
+            digest = _lib.file_sha256(abspath)
+            if digest is None:
+                raise ValueError("артефакт не читается: %s" % rel)
+            sha_map[rel] = digest
+        elif rel in required:
+            raise ValueError(
+                "нет обязательного артефакта для подтверждения (%s)" % rel)
+    for rel in required:  # safety net: required member outside `bound` (shouldn't happen)
+        if rel not in sha_map:
+            raise ValueError(
+                "нет обязательного артефакта для подтверждения (%s)" % rel)
     out_dir = os.path.join(root, ".gigacode", "approvals", slug)
     os.makedirs(out_dir, exist_ok=True)
     marker = os.path.join(out_dir, stage + ".ok")
@@ -111,8 +138,8 @@ def write_approval(stage, slug, via="cli"):
                "by": os.environ.get("USER")
                or os.environ.get("USERNAME", "unknown"),
                "via": via}
-    if sha is not None:
-        payload["sha256"] = sha
+    if stage in _stage.APPROVAL_ARTIFACTS:
+        payload["sha256_map"] = sha_map
     with open(marker, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
     made = [os.path.relpath(marker, root)]

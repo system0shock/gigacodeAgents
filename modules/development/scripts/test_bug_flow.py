@@ -57,6 +57,29 @@ def check(name, condition, detail=""):
     print(f"ok: {name}")
 
 
+# Task 2: mirrors _stage.APPROVAL_ARTIFACTS -- candidate paths a stage's
+# approval marker MAY bind to; a candidate is bound (hashed into sha256_map)
+# iff it exists on disk at fixture-build time, matching write_approval.
+_APPROVAL_CANDIDATES = {
+    "intake": ["docs/development/%s/intake.json",
+               "openspec/changes/%s/proposal.md"],
+    # tasks.md is presence-only (unbound/unfrozen): not a hash-bound candidate.
+    "contract": ["docs/development/%s/contract.json",
+                 "openspec/changes/%s/design.md"],
+}
+
+
+def _sha256_map(tmp, stage, slug):
+    out = {}
+    for tmpl in _APPROVAL_CANDIDATES.get(stage, []):
+        rel = tmpl % slug
+        src = os.path.join(tmp, *rel.split("/"))
+        if os.path.isfile(src):
+            with open(src, "rb") as h:
+                out[rel] = hashlib.sha256(h.read()).hexdigest()
+    return out
+
+
 def make_root(stages_obj, files=None, approvals=None):
     """Temp template root with .gigacode/stages.json, optional artifact files
     (path -> content) and approval markers (list of (stage, slug))."""
@@ -83,13 +106,8 @@ def make_root(stages_obj, files=None, approvals=None):
         os.makedirs(adir, exist_ok=True)
         payload = {"stage": stage, "slug": slug, "ts": "2026-07-03T00:00:00+0000",
                    "by": "test", "via": "cli"}
-        bound = {"intake": "docs/development/%s/intake.json" % slug,
-                 "contract": "docs/development/%s/contract.json" % slug}.get(stage)
-        if bound:
-            src = os.path.join(tmp, *bound.split("/"))
-            if os.path.isfile(src):
-                with open(src, "rb") as h:
-                    payload["sha256"] = hashlib.sha256(h.read()).hexdigest()
+        if stage in _APPROVAL_CANDIDATES:
+            payload["sha256_map"] = _sha256_map(tmp, stage, slug)
         with open(os.path.join(adir, stage + ".ok"), "w", encoding="utf-8") as h:
             json.dump(payload, h)
     return tmp
@@ -669,6 +687,12 @@ def main():
               and contract["generated_from"] == "intake" and contract["tier"] == 0, contract)
         check("collapse_intake_marker", stage_mod.marker_valid("b0", "intake"))
         check("collapse_contract_marker", stage_mod.marker_valid("b0", "contract"))
+        # bug_tier01_collapse_no_tasks_needed: the collapse stamps a valid
+        # contract approval WITHOUT any tasks.md (bug Tier 0/1 has no openspec
+        # plan); the presence-only tasks.md check applies to feature/Tier2 only.
+        check("bug_tier01_collapse_no_tasks_needed",
+              not os.path.exists(os.path.join(tmp, "openspec", "changes", "b0", "tasks.md"))
+              and stage_mod.marker_valid("b0", "contract"))
 
     # T5b (I2, INVERTED from the old "no overwrite" behavior): a contract.json
     # planted on disk BEFORE the intake collapse (e.g. via shell, invisible to
@@ -755,9 +779,12 @@ def main():
         check("exception_no_test_globs_ok",
               contract["scope_globs"] == BUG_INTAKE_OK["scope_globs"], contract)
 
-    # T5c feature intake confirm -> single marker, no contract generated
+    # T5c feature intake confirm -> single marker, no contract generated.
+    # Task 2: a feature intake REQUIRES proposal.md (intake now owns it,
+    # Task 1 re-partition) -- fixture must provide it or write_approval raises.
     tmp = make_root(STAGES_FULL_BUG, files={
-        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
+        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"}),
+        "openspec/changes/f0/proposal.md": "# Proposal\n"})
     with root_at(tmp):
         made = confirm.write_approval("intake", "f0", via="test")
         check("feature_one_marker", len(made) == 1, made)
@@ -781,6 +808,63 @@ def main():
         except ValueError:
             check("empty_scope_raises", True)
         check("empty_scope_no_marker", not stage_mod.marker_valid("b0", "intake"))
+
+    # T5f bug_intake_binds_intake_only (Task 2): a bug intake's approval binds
+    # ONLY intake.json (proposal.md is a soft member for bug, never required)
+    # -- no proposal.md needed to confirm, and editing intake.json alone
+    # invalidates the marker. quality-gates.json's test_globs must be present
+    # (C1): the intake->contract collapse for this Tier 0 bug now requires it
+    # (or a declared exception), else _bug_scope raises before any marker is
+    # written -- see the no_test_globs_raises/exception_no_test_globs_ok cases
+    # above, which exercise that ValueError path deliberately.
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b9/intake.json": json.dumps(BUG_INTAKE_OK),
+        ".gigacode/quality-gates.json": json.dumps({"test_globs": ["src/test/**"]})})
+    with root_at(tmp):
+        made = confirm.write_approval("intake", "b9", via="test")
+        marker_path = os.path.join(tmp, made[0])
+        with open(marker_path, encoding="utf-8") as h:
+            marker_data = json.load(h)
+        check("bug_intake_binds_intake_only_map",
+              set(marker_data.get("sha256_map", {})) ==
+              {"docs/development/b9/intake.json"}, marker_data)
+        check("bug_intake_binds_intake_only_valid",
+              stage_mod.marker_valid("b9", "intake") is True)
+        with open(os.path.join(tmp, "docs", "development", "b9", "intake.json"),
+                  "w", encoding="utf-8") as h:
+            json.dump(dict(BUG_INTAKE_OK, severity="low"), h)
+        check("bug_intake_binds_intake_only_edit_invalidates",
+              stage_mod.marker_valid("b9", "intake") is False)
+
+    # T5g bug_tier01_collapse_preserved (Task 2): the intake->contract
+    # collapse for bug Tier 0/1 still stamps a valid contract approval bound
+    # to contract.json ALONE (no tasks.md required for bug), and editing
+    # contract.json (not intake.json) invalidates only the contract marker.
+    # Same C1 test_globs requirement as T5f above.
+    tmp = make_root(STAGES_FULL_BUG, files={
+        "docs/development/b10/intake.json": json.dumps(BUG_INTAKE_OK),
+        ".gigacode/quality-gates.json": json.dumps({"test_globs": ["src/test/**"]})})
+    with root_at(tmp):
+        confirm.write_approval("intake", "b10", via="test")
+        contract_marker = os.path.join(
+            tmp, ".gigacode", "approvals", "b10", "contract.ok")
+        with open(contract_marker, encoding="utf-8") as h:
+            cm_data = json.load(h)
+        check("bug_tier01_collapse_contract_map",
+              set(cm_data.get("sha256_map", {})) ==
+              {"docs/development/b10/contract.json"}, cm_data)
+        check("bug_tier01_collapse_contract_valid",
+              stage_mod.marker_valid("b10", "contract") is True)
+        # overwrite contract.json with a trivially-different but valid payload
+        with open(os.path.join(tmp, "docs", "development", "b10", "contract.json"),
+                  "w", encoding="utf-8") as h:
+            json.dump({"scope_globs": BUG_INTAKE_OK["scope_globs"],
+                       "modules": BUG_INTAKE_OK["modules"], "task_type": "bug",
+                       "tier": 0, "generated_from": "intake", "note": "edited"}, h)
+        check("bug_tier01_collapse_contract_edit_invalidates",
+              stage_mod.marker_valid("b10", "contract") is False)
+        check("bug_tier01_collapse_intake_still_valid",
+              stage_mod.marker_valid("b10", "intake") is True)
 
     # T6: gate_verdict -- bug trigger without OpenSpec + red-fact requirement
     gverdict = load_gate("gate_verdict")
@@ -853,6 +937,170 @@ def main():
                   any("red_fact:config-error" in f for f in v["findings"]), v)
         finally:
             gverdict._stage.load_doc = orig_load_doc
+
+    # T7 (Task 3): bug Tier 2 authors proposal.md at the CONTRACT stage
+    # (flow-aware ownership). Three mechanisms must agree: routing
+    # (target_stage), approval binding (approval_candidates/required), and
+    # freeze (frozen_after by owner stage). Feature + bug Tier 0/1 unchanged.
+    stage_mod = load_gate("_stage")
+    confirm = load_hook("confirm")
+    gate = load_gate("gate_stage_order")
+
+    # Stages doc mirroring the real (Task 1) re-partition: intake owns
+    # proposal.md + specs/**, contract owns design.md + tasks.md, plus the
+    # frozen_after rules. The target_stage special-case resolves proposal.md
+    # to its owner stage by id regardless of which stage's writes list it.
+    STAGES_T3 = {
+        "version": 1,
+        "intake_required": STAGES_BUG["intake_required"],
+        "contract_required": ["scope_globs", "modules"],
+        "machine_owned": ["docs/development/*/verdict.json",
+                          "docs/development/*/repro.json"],
+        "bug_tier0_max_files": 5,
+        # tasks.md intentionally absent from frozen_after (presence-only).
+        "frozen_after": [
+            {"glob": "docs/development/*/contract.json", "approval": "contract"},
+            {"glob": "openspec/changes/*/proposal.md", "approval": "intake"},
+            {"glob": "openspec/changes/*/design.md", "approval": "contract"},
+        ],
+        "stages": [
+            {"id": "intake", "order": 0,
+             "writes": ["docs/development/*/intake.json",
+                        "openspec/changes/*/proposal.md",
+                        "openspec/changes/*/specs/**"],
+             "entry_requires": []},
+            {"id": "contract", "order": 1,
+             "writes": ["docs/development/*/contract.json",
+                        "openspec/changes/*/design.md",
+                        "openspec/changes/*/tasks.md"],
+             "entry_requires": [{"type": "intake_complete"},
+                                {"type": "approval", "stage": "intake"}]},
+            {"id": "delivery", "order": 4,
+             "writes": ["docs/development/*/pr-summary.md"],
+             "entry_requires": [{"type": "verdict_pass",
+                                 "artifact": "docs/development/<slug>/verdict.json"}]},
+        ],
+    }
+    TIER2 = json.dumps(dict(BUG_INTAKE_OK, behavior_change=True))
+    TIER0 = json.dumps(BUG_INTAKE_OK)
+    FEATURE = json.dumps({"task_type": "feature"})
+    CONTRACT_JSON = json.dumps({"scope_globs": ["src/main/java/cart/**"],
+                               "modules": ["cart"], "task_type": "bug", "tier": 2})
+
+    # T7a proposal_owner_stage: bug Tier 2 -> contract; feature / Tier 0/1 -> intake
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b0/intake.json": TIER0,
+        "docs/development/f0/intake.json": FEATURE})
+    with root_at(tmp):
+        check("owner_tier2_contract", stage_mod.proposal_owner_stage("b2") == "contract")
+        check("owner_tier0_intake", stage_mod.proposal_owner_stage("b0") == "intake")
+        check("owner_feature_intake", stage_mod.proposal_owner_stage("f0") == "intake")
+
+    # T7b tier2_proposal_routes_to_contract: write proposal.md is gated by the
+    # contract stage (needs approval:intake), NOT the entry-less intake stage.
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2})
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_proposal_block_before_intake",
+              out["decision"] == "block", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2},
+                    approvals=[("intake", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_proposal_allow_after_intake",
+              out["decision"] == "allow", out.get("reason", ""))
+
+    # T7c tier2_contract_binds_proposal: confirming contract for a bug Tier 2
+    # binds proposal.md into the marker (tasks.md is presence-only, unbound);
+    # editing proposal.md invalidates it. proposal.md is REQUIRED (missing ->
+    # confirm raises); tasks.md is required-present but never hash-bound.
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON,
+        "openspec/changes/b2/proposal.md": "# Proposal\n",
+        "openspec/changes/b2/tasks.md": "# Tasks\n"})
+    with root_at(tmp):
+        check("tier2_candidates_include_proposal",
+              "openspec/changes/<slug>/proposal.md"
+              in stage_mod.approval_candidates("contract", "b2"))
+        check("tier2_required_proposal_not_tasks",
+              stage_mod.approval_required("contract", "b2") ==
+              ["docs/development/b2/contract.json",
+               "openspec/changes/b2/proposal.md"])
+        made = confirm.write_approval("contract", "b2", via="test")
+        check("tier2_contract_confirm_ok", len(made) == 1, made)
+        marker = json.load(open(os.path.join(
+            tmp, ".gigacode", "approvals", "b2", "contract.ok")))
+        check("tier2_proposal_in_map",
+              "openspec/changes/b2/proposal.md" in marker.get("sha256_map", {}),
+              marker)
+        check("tier2_tasks_not_in_map",
+              "openspec/changes/b2/tasks.md" not in marker.get("sha256_map", {}),
+              marker)
+        check("tier2_contract_marker_valid", stage_mod.marker_valid("b2", "contract"))
+        with open(os.path.join(tmp, "openspec", "changes", "b2", "proposal.md"),
+                  "w", encoding="utf-8", newline="") as h:
+            h.write("# Proposal edited\n")
+        check("tier2_proposal_edit_invalidates",
+              stage_mod.marker_valid("b2", "contract") is False)
+    # proposal.md REQUIRED: missing -> ValueError
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON,
+        "openspec/changes/b2/tasks.md": "# Tasks\n"})
+    with root_at(tmp):
+        try:
+            confirm.write_approval("contract", "b2", via="test")
+            check("tier2_proposal_required", False, "no ValueError")
+        except ValueError:
+            check("tier2_proposal_required", True)
+
+    # T7d tier2_proposal_frozen_after_contract_not_intake: approval:intake alone
+    # does NOT freeze proposal.md (contrast feature); approval:contract does.
+    tmp = make_root(STAGES_T3, files={"docs/development/b2/intake.json": TIER2},
+                    approvals=[("intake", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_not_frozen_after_intake",
+              out["decision"] == "allow", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/b2/intake.json": TIER2,
+        "docs/development/b2/contract.json": CONTRACT_JSON},
+        approvals=[("intake", "b2"), ("contract", "b2")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/b2/proposal.md"))
+        check("tier2_frozen_after_contract",
+              out["decision"] == "block"
+              and "approval:contract" in out.get("reason", ""), out.get("reason", ""))
+
+    # T7e feature_proposal_unchanged (regression lock): proposal on intake,
+    # writable with no approval, frozen after approval:intake.
+    tmp = make_root(STAGES_T3, files={"docs/development/f0/intake.json": FEATURE})
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/f0/proposal.md"))
+        check("feature_proposal_allow_no_approval",
+              out["decision"] == "allow", out.get("reason", ""))
+    tmp = make_root(STAGES_T3, files={
+        "docs/development/f0/intake.json": FEATURE,
+        "openspec/changes/f0/proposal.md": "# P\n"},
+        approvals=[("intake", "f0")])
+    with root_at(tmp):
+        out = gate.run(write_event("openspec/changes/f0/proposal.md"))
+        check("feature_proposal_frozen_after_intake",
+              out["decision"] == "block"
+              and "approval:intake" in out.get("reason", ""), out.get("reason", ""))
+
+    # T7f tier01_unchanged (regression lock): bug Tier 0/1 contract binds only
+    # contract.json (proposal.md NOT a candidate, NOT required).
+    tmp = make_root(STAGES_T3, files={"docs/development/b0/intake.json": TIER0})
+    with root_at(tmp):
+        check("tier0_candidates_no_proposal",
+              "openspec/changes/<slug>/proposal.md"
+              not in stage_mod.approval_candidates("contract", "b0"))
+        check("tier0_required_contract_only",
+              stage_mod.approval_required("contract", "b0") ==
+              ["docs/development/b0/contract.json"])
 
     print(f"\nAll {PASSED} bug flow checks passed")
 

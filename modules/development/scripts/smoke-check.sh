@@ -193,10 +193,16 @@ printf '%s' "$stage_block" | grep -q '"decision": "block"'
 stage_route="$(printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"docs/development/smoke-nope/contract.json"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse)"
 printf '%s' "$stage_route" | grep -q '"permissionDecision": "deny"'
 
-# plan<-contract (WI-7): an openspec proposal write without an approved contract blocks.
-plan_block="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/proposal.md"}}' | "$python_cmd" .gigacode/hooks/gates/gate_stage_order.py)"
-printf '%s' "$plan_block" | grep -q '"decision": "block"'
-echo "gate_stage_order round-trip: contract + plan block + route deny OK"
+# 2-gate model (intake/contract, no plan stage): proposal.md is owned by intake
+# (entry_requires: []) -> free write, no approval needed yet.
+proposal_allow="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/proposal.md"}}' | "$python_cmd" .gigacode/hooks/gates/gate_stage_order.py)"
+printf '%s' "$proposal_allow" | grep -q '"decision": "allow"'
+
+# design.md/tasks.md are owned by contract (entry_requires: intake_complete +
+# approval:intake) -> blocked until intake is confirmed.
+design_block="$(printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"openspec/changes/smoke-nope/design.md"}}' | "$python_cmd" .gigacode/hooks/gates/gate_stage_order.py)"
+printf '%s' "$design_block" | grep -q '"decision": "block"'
+echo "gate_stage_order round-trip: contract block + proposal@intake allow + route deny OK"
 
 if command -v openspec >/dev/null 2>&1; then
   # Use 'list --specs' not 'validate --strict': validate requires --type change

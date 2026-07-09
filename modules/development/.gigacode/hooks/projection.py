@@ -143,6 +143,35 @@ def read_validation(slug):
             "manifest_complete": manifest_complete}
 
 
+def read_apply_ready(slug):
+    """('ready'|'blocked'|'pending'|None) from the materialized
+    docs/development/<slug>/apply-ready.json (Task 5, gate_stage_order Stop
+    side-effect). Only produced for openspec-flow slugs (feature, or bug
+    Tier 2) once contract is approved -- absent for bug Tier 0/1 (no openspec
+    change at all) and before contract approval.
+
+    Freshness, READ-ONLY (no git/openspec subprocess, B1): re-hash ONLY the
+    paths recorded in the materialized tree (same trick as read_verdict's
+    tree_files) -- a tasks.md edited after materialization degrades the
+    signal to 'pending' rather than lying 'ready' on stale data."""
+    if not slug:
+        return None
+    data = _read_json(("docs", "development", slug, "apply-ready.json"))
+    if not isinstance(data, dict):
+        return None
+    tree = data.get("tree")
+    if not isinstance(tree, dict):
+        return None
+    for rel, stored in tree.items():
+        if not isinstance(rel, str):
+            continue
+        cur = _lib.file_sha256(os.path.join(_lib.root(), *rel.split("/")))
+        if cur != stored:
+            return "pending"
+    state = data.get("state")
+    return state if state in ("ready", "blocked") else None
+
+
 def read_stage(slug):
     empty = {"current": None, "stages": []}
     if not slug:
@@ -170,6 +199,7 @@ def collect(slug=None, tail_n=8):
         "scope": read_scope(resolved),
         "verdict": read_verdict(resolved),
         "validation": read_validation(resolved),
+        "apply_ready": read_apply_ready(resolved),
     }
 
 

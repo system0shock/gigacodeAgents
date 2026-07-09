@@ -23,19 +23,23 @@
 ## Флоу в двух словах
 
 1. **intake** — определи slug, заполни `docs/development/<slug>/intake.json`
-   (недостающие required-поля назовёт гейт — это твои вопросы пользователю).
-   **СТОП:** человек подтверждает вне сессии:
-   `python .gigacode/hooks/confirm.py intake <slug>`.
-2. **contract** — заморозь scope в `contract.json` (`scope_globs`, `modules`).
-   **СТОП:** `confirm.py contract <slug>`.
-3. **plan** — OpenSpec change с id = slug (`/opsx:propose <slug>`), доведи до
-   `openspec validate <slug> --strict`.
-4. **repro** (только bug, Tier 0/1) — падающий регрессионный тест
+   и заведи OpenSpec change с id = slug: `proposal.md` + спек-дельты
+   (`/opsx:propose <slug>`, фаза intake; недостающие required-поля назовёт
+   гейт — это твои вопросы пользователю). **СТОП:** человек подтверждает вне
+   сессии: `python .gigacode/hooks/confirm.py intake <slug>`.
+2. **contract** — заморозь scope в `contract.json` (`scope_globs`, `modules`)
+   и допиши `tasks.md` (всегда) + `design.md` — только если есть реальное
+   решение/trade-off/риск, иначе openspec его не требует для apply
+   (`applyRequires: ["tasks"]`); не создавай пустой/шаблонный `design.md`
+   ради галочки (`/opsx:propose <slug>`, фаза contract), доведи до
+   `openspec validate <slug> --strict`. **СТОП:** `confirm.py contract
+   <slug>`.
+3. **repro** (только bug, Tier 0/1) — падающий регрессионный тест
    (тест-файлы, прод-код заблокирован), декларация в `repro-request.json`;
    машина запускает тест и пишет red-факт в `repro.json`.
-5. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
+4. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
    человека — не планируй overshoot молча).
-6. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
+5. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
    из реального exit-кода `test.command`; `pr-summary.md` пиши только при
    `result: "pass"`.
 

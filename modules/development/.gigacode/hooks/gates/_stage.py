@@ -29,27 +29,99 @@ def approvals_dir():
     return os.path.join(_lib.root(), ".gigacode", "approvals")
 
 
-# P2.1: stages whose approval marker is BOUND to an artifact's content. A bound
-# marker carries sha256 of the artifact at confirm time; it stays valid only
-# while the artifact is byte-identical. Editing the artifact (or reusing the
-# slug for a new task) invalidates the marker -> the checkpoint re-arms.
+# P2.1/Task 2: stages whose approval marker is BOUND to a LIST of candidate
+# artifacts. A bound marker carries a sha256_map of whichever candidates were
+# present at confirm time; it stays valid only while every mapped artifact is
+# byte-identical. Editing any bound artifact (or reusing the slug for a new
+# task) invalidates the marker -> the checkpoint re-arms. Not every candidate
+# is REQUIRED at confirm time (see approval_required) -- e.g. design.md may
+# not exist yet when contract is confirmed; it simply isn't bound until it is.
+#
+# tasks.md is deliberately NOT here: it is presence-only for an openspec-flow
+# contract (must exist to confirm -- see confirm.write_approval -- but is not
+# hash-bound and not frozen), because the implement loop must tick its
+# checkboxes without re-arming the contract checkpoint. contract.json +
+# design.md stay bound.
 APPROVAL_ARTIFACTS = {
-    "intake": "docs/development/<slug>/intake.json",
-    "contract": "docs/development/<slug>/contract.json",
+    "intake": ["docs/development/<slug>/intake.json",
+               "openspec/changes/<slug>/proposal.md"],
+    "contract": ["docs/development/<slug>/contract.json",
+                 "openspec/changes/<slug>/design.md"],
 }
 
 
 def approval_artifact(stage, slug):
-    """Absolute path of the artifact a stage's approval binds to, or None."""
-    rel = APPROVAL_ARTIFACTS.get(stage)
-    return artifact_path(rel, slug) if rel else None
+    """Absolute path of the FIRST required artifact a stage's approval binds
+    to, or None for an unbound stage. Compat shim for callers that want "the"
+    single artifact; write_approval/marker_valid use the full candidate list
+    (APPROVAL_ARTIFACTS) and the flow-aware required set (approval_required)
+    instead. `required` is already slug-substituted."""
+    required = approval_required(stage, slug)
+    if not required:
+        return None
+    return os.path.join(_lib.root(), *required[0].split("/"))
+
+
+def proposal_owner_stage(slug):
+    """The stage that OWNS writing proposal.md for this slug's flow.
+
+    feature -> intake (proposal is authored before the intake approval, which
+    binds it). bug Tier 2 -> contract: a bug intake carries only the triage
+    (no proposal.md), and the Tier 2 flow authors the whole openspec set
+    (proposal+design+tasks) on the contract phase, reviewed at the contract
+    stop. bug Tier 0/1 never write proposal.md; they keep intake as owner so
+    the freeze/candidate logic stays inert for them (no behavior change)."""
+    ttype, tier = flow_profile(slug)
+    return "contract" if (ttype == "bug" and tier == 2) else "intake"
+
+
+def approval_candidates(stage, slug):
+    """Candidate artifacts a stage's approval marker MAY bind for THIS slug's
+    flow (superset of approval_required; extras are soft, bound only if present
+    at confirm time). Same as APPROVAL_ARTIFACTS except that a bug Tier 2
+    binds proposal.md to CONTRACT (its owner stage), so editing the proposal
+    after the contract stop re-arms the freeze. Feature/bug Tier 0/1 are
+    unchanged -- proposal.md stays a candidate of intake only."""
+    base = list(APPROVAL_ARTIFACTS.get(stage, []))
+    if stage == "contract" and proposal_owner_stage(slug) == "contract":
+        base = base + ["openspec/changes/<slug>/proposal.md"]
+    return base
+
+
+def approval_required(stage, slug):
+    """Rel-paths (slug substituted) that MUST exist AND be hash-bound for
+    `stage`'s approval to be confirmable for this slug's flow. Flow-aware: a
+    feature intake needs proposal.md too; a bug intake needs only intake.json
+    (proposal.md is a soft member -- bound only if present). A feature contract
+    needs only contract.json; a bug Tier 2 contract needs proposal.md too (it
+    authors the openspec set here); a bug Tier 0/1 contract needs only
+    contract.json. tasks.md is NOT in this list for any flow -- it is
+    presence-only (required to EXIST at confirm time, enforced in
+    confirm.write_approval, but never hash-bound/frozen so the implement loop
+    can edit it). Candidates in approval_candidates that are NOT in this list
+    are soft members: bound only if present at confirm time, never required."""
+    ttype, _tier = flow_profile(slug)
+    if stage == "intake":
+        req = ["docs/development/<slug>/intake.json"]
+        if ttype == "feature":
+            req.append("openspec/changes/<slug>/proposal.md")
+        return [r.replace("<slug>", slug) for r in req]
+    if stage == "contract":
+        # tasks.md is presence-only (checked in confirm.write_approval), never a
+        # HASH-BOUND required member here. A bug Tier 2 still binds proposal.md.
+        req = ["docs/development/<slug>/contract.json"]
+        if ttype == "bug" and _tier == 2:
+            req.append("openspec/changes/<slug>/proposal.md")
+        return [r.replace("<slug>", slug) for r in req]
+    return []
 
 
 def marker_valid(slug, stage):
     """THE single definition of "this approval marker counts".
 
-    Bound stages: marker JSON must carry sha256 equal to the artifact's current
-    hash (pre-P2 markers without sha256 are invalid -> one-time re-confirm
+    Bound stages: marker JSON must carry a non-empty sha256_map equal to the
+    CURRENT hash of every mapped artifact (pre-list markers carrying a single
+    `sha256` field, or no hash at all, are invalid -> one-time re-confirm
     after upgrade). Unbound stages: marker presence suffices."""
     marker = os.path.join(approvals_dir(), slug, stage + ".ok")
     try:
@@ -59,13 +131,16 @@ def marker_valid(slug, stage):
         return False
     if not isinstance(data, dict):
         return False  # malformed marker (valid JSON, not an object) -> invalid
-    target = approval_artifact(stage, slug)
-    if target is None:
+    if stage not in APPROVAL_ARTIFACTS:  # unbound stage: presence suffices
         return True
-    stored = data.get("sha256")
-    if not isinstance(stored, str) or not stored:
-        return False
-    return stored == _lib.file_sha256(target)
+    smap = data.get("sha256_map")
+    if not isinstance(smap, dict) or not smap:
+        return False  # legacy single-sha256 (or empty map) -> invalid
+    for rel, stored in smap.items():
+        current = _lib.file_sha256(os.path.join(_lib.root(), *str(rel).split("/")))
+        if not isinstance(stored, str) or current != stored:
+            return False
+    return True
 
 
 def norm(p):
@@ -219,7 +294,23 @@ def stage_entry_requires(st, slug):
 
 def target_stage(path, stages, slug=None):
     """First APPLICABLE stage whose writes-glob matches the path; None if
-    ungoverned. slug enables the per-flow `when` filter."""
+    ungoverned. slug enables the per-flow `when` filter.
+
+    Special-case: a bug Tier 2 OWNS proposal.md on the contract stage, not on
+    whichever stage's writes-glob happens to list it (see proposal_owner_stage).
+    Only that divergent case is overridden -- resolved by owner-stage id so its
+    entry_requires (approval:intake) gate the write. Feature / bug Tier 0/1
+    (owner == intake) fall through to the normal writes-glob resolution, which
+    already lands proposal.md on its natural owner and keeps synthetic stage
+    topologies (e.g. a dedicated plan stage) working unchanged."""
+    if slug is not None and _lib.matches_globs(
+            path, ["openspec/changes/*/proposal.md"]):
+        owner = proposal_owner_stage(slug)
+        if owner == "contract":
+            for st in stages:
+                if st.get("id") == owner and stage_applies(st, slug):
+                    return st
+            return None
     for st in stages:
         if slug is not None and not stage_applies(st, slug):
             continue
@@ -232,6 +323,20 @@ def target_stage(path, stages, slug=None):
 def artifact_path(rel, slug):
     rel = rel.replace("<slug>", slug)
     return os.path.join(_lib.root(), *rel.split("/"))
+
+
+def _md_section_nonempty(text, header):
+    """True if `text` has a markdown section `## <header>` with non-empty
+    content before the next `## ` heading (or EOF). Pure string/regex — no
+    subprocess/git (B1: this feeds predicate_holds, called from read-only
+    projection/observer paths too)."""
+    m = re.search(r"(?m)^##\s+" + re.escape(header) + r"\s*$", text)
+    if not m:
+        return False
+    rest = text[m.end():]
+    nxt = re.search(r"(?m)^##\s+", rest)
+    body = rest[:nxt.start()] if nxt else rest
+    return bool(body.strip())
 
 
 def predicate_holds(pred, slug, cfg):
@@ -312,6 +417,29 @@ def predicate_holds(pred, slug, cfg):
                                "исключение (%s), подтверждаемое человеком"
                                % (data.get("repro_status"),
                                   "|".join(BUG_ENUMS["exception"])))
+        if ttype == "feature":
+            # Med-3 fix: Task 1 emptied intake_required.feature (the prose
+            # moved into proposal.md), but nothing then validated that
+            # prose — an empty proposal.md silently passed intake. Restore
+            # the understanding checkpoint as a machine check: proposal.md
+            # must exist with non-empty ## Why / ## What Changes (the
+            # task's restated understanding + scope), per rules/openspec.md.
+            prop_path = artifact_path(
+                "openspec/changes/<slug>/proposal.md", slug)
+            try:
+                with open(prop_path, "r", encoding="utf-8") as handle:
+                    prop_text = handle.read()
+            except OSError:
+                return False, ("openspec/changes/%s/proposal.md отсутствует — "
+                               "опиши задачу (## Why / ## What Changes) до "
+                               "перехода к contract" % slug)
+            missing_sections = [s for s in ("Why", "What Changes")
+                                if not _md_section_nonempty(prop_text, s)]
+            if missing_sections:
+                return False, (
+                    "proposal.md: заполни непустые секции " +
+                    ", ".join("## " + s for s in missing_sections) +
+                    " — это understanding-чекпоинт (рестейт задачи до плана)")
         return True, "intake_complete"
     if ptype == "contract_complete":
         # WI-7/ADR-2: the scope freeze must be substantive before plan. Absent/

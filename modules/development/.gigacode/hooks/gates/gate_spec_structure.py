@@ -19,9 +19,13 @@ DENY_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
 CHANGE_RE = re.compile(r"(^|/)openspec/changes/([A-Za-z0-9][A-Za-z0-9._-]*)/", re.IGNORECASE)
 
 
+def _openspec_bin():
+    return os.environ.get("OPENSPEC_BIN") or shutil.which("openspec")
+
+
 def openspec_validate(args):
     """Returns (ok, detail): ok True/False, or None when the CLI is unavailable."""
-    exe = os.environ.get("OPENSPEC_BIN") or shutil.which("openspec")
+    exe = _openspec_bin()
     if not exe:
         return None, "openspec CLI not found on PATH"
     cmd = [exe, "validate"] + args + ["--strict", "--no-interactive"]
@@ -34,6 +38,37 @@ def openspec_validate(args):
     if proc.returncode == 0:
         return True, ""
     return False, "\n".join(proc.stdout.splitlines()[-30:])
+
+
+def openspec_instructions(artifact, slug):
+    """Parsed JSON from `openspec instructions <artifact> --change <slug>
+    --json`, or None when the CLI is unavailable/errors/times out (the caller
+    falls back to a file-presence check). Stop-only: this shells out, so it
+    must never be called from predicate_holds (read-only projection/observer
+    contract, B1) -- only from gate_stage_order's _stop_invariant."""
+    exe = _openspec_bin()
+    if not exe:
+        return None
+    # NOTE: unlike `validate`, the `instructions` subcommand has no
+    # --no-interactive flag (openspec CLI 1.4.1) -- passing it makes every
+    # call fail with "unknown option", masking the real ready/blocked state
+    # behind the fallback path. Confirmed against the installed CLI.
+    cmd = [exe, "instructions", artifact, "--change", slug, "--json"]
+    try:
+        # stderr kept SEPARATE from stdout (unlike openspec_validate above):
+        # stdout must be pure JSON here, so any warning on stderr must not
+        # get merged in and break json.loads.
+        proc = subprocess.run(
+            cmd, cwd=_lib.root(), text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        return None
 
 
 def change_complete(change_id):

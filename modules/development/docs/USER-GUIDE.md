@@ -38,9 +38,15 @@
 npm install -g @fission-ai/openspec@1.4.1
 ```
 
-Это **OpenSpec CLI** — валидирует спецификации (`openspec validate --strict`).
-Без него гейт `gate_spec_structure` не падает, а пропускает валидацию с записью
-в журнал (вы увидите пометку «strict-валидация пропущена»).
+Это **OpenSpec CLI** — валидирует спецификации (`openspec validate --strict`) и
+отвечает на «apply-ready?» (готов ли план к реализации). Без CLI на PATH обе
+проверки деградируют в мягкий пропуск, а не в блок: `gate_spec_structure`
+пропускает strict-валидацию с записью в журнал («strict-валидация
+пропущена»), а `gate_stage_order` заменяет apply-ready-проверку на простую
+проверку «файл `tasks.md` существует» (тоже с записью в журнал —
+`apply_ready_cli_unavailable`). Стоп «план обязан быть apply-ready» в этом
+режиме фактически не работает — для полного enforcement поставьте OpenSpec
+CLI.
 
 **Опциональные** (каждая включает дополнительную возможность; без неё — graceful
 fallback):
@@ -239,14 +245,18 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 Авторитетная спека ведётся через OpenSpec и живёт отдельно от рабочих заметок:
 
 - изменение оформляется как **change** в `openspec/changes/<id>/` (`proposal.md`,
-  `tasks.md`, дельты требований);
+  дельты требований, `tasks.md`, и `design.md` — **когда есть архитектурное
+  решение/trade-off/риск**; для механической правки design опускается,
+  openspec не требует его для apply), в две фазы, привязанные к чекпойнтам
+  флоу: `proposal.md` + дельты — на intake; `design.md` (если нужен) + `tasks.md`
+  — на contract;
 - не идёт в работу, пока `openspec validate <id> --strict` не зелёный;
 - после завершения **архивируется** (`openspec archive`) в `openspec/specs/` —
   так накапливается «текущая истина» по каждой capability.
 
-Рабочий процесс скиллов: `/opsx:propose "<идея>"` → заполнить и
-`openspec validate <id> --strict` → `/opsx:apply` → `/opsx:archive`. Правила
-формата — в `rules/openspec.md`.
+Рабочий процесс скиллов: `/opsx:propose "<идея>"` (фаза intake → фаза contract,
+по чекпойнтам дев-флоу) → `openspec validate <id> --strict` → `/opsx:apply` →
+`/opsx:archive`. Правила формата — в `rules/openspec.md`.
 
 ### Артефакты разработки
 
@@ -295,16 +305,31 @@ openspec, language-policy) и карту модулей. git-safety в конт�
 
 | Стадия | Артефакт | Чем открывается следующая |
 |---|---|---|
-| **intake** | `docs/development/<slug>/intake.json` | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
-| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
-| **plan** | `openspec/changes/<slug>/{proposal,design,tasks}.md` (id change = slug) | — (scope уже заморожен) |
+| **intake** | `docs/development/<slug>/intake.json` + `openspec/changes/<slug>/proposal.md` (+ спек-дельты, id change = slug) | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
+| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` + `openspec/changes/<slug>/tasks.md` (+ `design.md`, если нужен) | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
 | **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: на Stop `gate_verdict` пишет `verdict.json` по exit-коду `test.command` |
 | **delivery** | `docs/development/<slug>/pr-summary.md` | открывается только при `verdict.json = pass` |
 
-Поле `understanding` в intake — рестейт задачи словами агента; вы читаете его
-и подтверждаете intake. Contract фиксирует `scope_globs`: после подтверждения
-запись кода вне scope требует явного подтверждения (overshoot-ask), а сам
-`contract.json` заморожен.
+Рестейт задачи словами агента (in/out scope, открытые вопросы) — то, что вы
+читаете перед подтверждением intake. Для **фичи** он живёт в `proposal.md`
+(секции `## Why` / `## What Changes`; их непустоту проверяет машинный
+`intake_complete`). Для **бага** — в поле `understanding` в `intake.json`
+(набор required-полей зависит от `task_type`, см. `stages.json`).
+
+**Что замораживается подтверждениями (и что нет):**
+
+- `confirm.py intake` фиксирует `proposal.md` и содержимое `intake.json`
+  (привязка по sha256): их правка после подтверждения требует
+  пере-подтверждения.
+- `confirm.py contract` фиксирует `scope_globs` в `contract.json` и, если он
+  был создан, `design.md`. После этого запись кода **вне** `scope_globs`
+  требует явного подтверждения (overshoot-ask), а сам `contract.json`
+  заморожен — тихо расширить scope нельзя.
+- **`tasks.md` НЕ заморожен.** Агент отмечает прогресс (`[x]`) и по ходу
+  implement может корректировать разбивку работ. Это не дыра: менять поведение
+  вне замороженного scope он всё равно не может (это стережёт
+  `gate_scope_guard` + машинный `verdict.json`). Заморожены цель/подход/границы
+  — не гранулярный список задач.
 
 Подтверждать можно не только командой во втором терминале, но и кнопкой в
 обсервере: `python .gigacode/hooks/observer.py --confirm` (PIN печатается в
@@ -317,9 +342,15 @@ QUICK_START, раздел «Обсервер».
 чекпойнт нужно подтвердить заново. Маркеры, записанные до этого обновления
 шаблона (без sha256), тоже считаются невалидными разово.
 
-**4. План (plan-only).** Готовится OpenSpec-change в `openspec/changes/<id>/`:
-зачем, дизайн, чеклист задач, дельты требований. Спека проходит
-`openspec validate --strict`. На этом этапе кода ещё нет.
+**4. План (двухфазно).** OpenSpec-change в `openspec/changes/<id>/` собирается по
+частям, на тех же двух чекпойнтах: `proposal.md` + дельты требований — на
+intake (до подтверждения); `tasks.md` — на contract (всегда), вместе с
+заморозкой scope. `design.md` пишется тогда же, но **только когда изменение
+несёт реальное решение/trade-off/риск** — для чисто механической правки его
+опускают (OpenSpec не требует его для apply, `applyRequires: ["tasks"]`);
+пустой `design.md` ради галочки — анти-паттерн. К концу contract change
+проходит `openspec validate --strict`. Отдельной стадии `plan` нет — обе
+половины живут внутри intake/contract. На этом этапе кода ещё нет.
 
 **5. Реализация (implement).** Перед каждым новым классом/функцией — **поиск
 существующего** (Serena или `rg`); `gate_existing_code` подсказывает, если

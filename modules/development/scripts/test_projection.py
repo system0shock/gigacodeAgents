@@ -168,6 +168,51 @@ def test_resolve_slug():
         check("slug_none", proj.resolve_slug(None) == (None, []))
 
 
+def _sha_of_file(path):
+    """Hash the bytes actually on disk (post text-mode write, which can
+    translate line endings, e.g. \\n -> \\r\\n on Windows), not the source
+    string -- read_apply_ready compares against the file's real sha256."""
+    import hashlib
+    with open(path, "rb") as h:
+        return hashlib.sha256(h.read()).hexdigest()
+
+
+def test_read_apply_ready():
+    proj = load_projection()
+    # absent apply-ready.json -> None
+    with root_at(make_root(dev_dirs=["card"])):
+        check("apply_ready_absent_none", proj.read_apply_ready("card") is None)
+        check("apply_ready_no_slug_none", proj.read_apply_ready(None) is None)
+    # ready + tasks.md sha matches the stored tree -> "ready"
+    tasks_text = "# Tasks\n- [ ] a\n"
+    tmp = make_root(dev_dirs=["card"])
+    with root_at(tmp):
+        os.makedirs(os.path.join(tmp, "openspec", "changes", "card"), exist_ok=True)
+        tasks_path = os.path.join(tmp, "openspec", "changes", "card", "tasks.md")
+        with open(tasks_path, "w", encoding="utf-8") as h:
+            h.write(tasks_text)
+        apply_ready = {"state": "ready",
+                       "tree": {"openspec/changes/card/tasks.md": _sha_of_file(tasks_path)}}
+        with open(os.path.join(tmp, "docs", "development", "card", "apply-ready.json"),
+                  "w", encoding="utf-8") as h:
+            json.dump(apply_ready, h)
+        check("apply_ready_fresh", proj.read_apply_ready("card") == "ready",
+              proj.read_apply_ready("card"))
+        # tasks.md changed after materialization -> stale tree -> "pending"
+        with open(os.path.join(tmp, "openspec", "changes", "card", "tasks.md"),
+                  "w", encoding="utf-8") as h:
+            h.write(tasks_text + "- [x] b\n")
+        check("apply_ready_stale_pending", proj.read_apply_ready("card") == "pending",
+              proj.read_apply_ready("card"))
+    # malformed JSON -> None (fail-open, same as _read_json elsewhere)
+    tmp2 = make_root(dev_dirs=["card"])
+    with root_at(tmp2):
+        with open(os.path.join(tmp2, "docs", "development", "card", "apply-ready.json"),
+                  "w", encoding="utf-8") as h:
+            h.write("{ not json")
+        check("apply_ready_broken_json_none", proj.read_apply_ready("card") is None)
+
+
 def test_read_stage():
     proj = load_projection()
     with root_at(make_root(stages=STAGES_FIXTURE)):
@@ -195,6 +240,9 @@ def test_collect():
         check("collect_scope", snap["scope"]["modules"] == ["c"], snap["scope"])
         check("collect_stage_current", snap["stage"]["current"] == "intake",
               snap["stage"])
+        check("collect_apply_ready_key", "apply_ready" in snap, snap)
+        check("collect_apply_ready_none_without_artifact", snap["apply_ready"] is None,
+              snap["apply_ready"])
 
 
 def test_render():
@@ -207,7 +255,7 @@ def test_render():
                        "met": [], "unmet": []},
                       {"id": "contract", "order": 1, "enterable": True,
                        "met": ["approval:intake"], "unmet": []},
-                      {"id": "plan", "order": 2, "enterable": False,
+                      {"id": "implement", "order": 3, "enterable": False,
                        "met": [], "unmet": ["approval:contract"]}]},
         "budget": {"used": 1, "limit": 2},
         "decisions": [
@@ -215,7 +263,7 @@ def test_render():
              "gate": "git_guard", "tool": "Bash", "reason": "writes .github/"},
             {"ts": "2026-06-25T14:03:01+0300", "kind": "gate", "decision": "block",
              "gate": "gate_stage_order", "tool": "Edit",
-             "reason": "стадия 'plan' не разблокирована"}],
+             "reason": "стадия 'implement' не разблокирована"}],
         "scope": {"scope_globs": ["src/cards/**"], "modules": ["cards"]},
     }
     out = proj.render_snapshot(snap, color=False)
@@ -242,7 +290,7 @@ def test_render_decision():
     # block with reason -> two lines joined by newline: head + indent-arrow
     obj_block = {"ts": "2026-06-25T14:03:01+0300", "kind": "gate",
                  "decision": "block", "gate": "gate_stage_order",
-                 "tool": "Edit", "reason": "стадия 'plan' не разблокирована"}
+                 "tool": "Edit", "reason": "стадия 'implement' не разблокирована"}
     out = proj.render_decision(obj_block, color=False)
     check("render_decision_gate", "gate_stage_order" in out, out)
     check("render_decision_block", "block" in out, out)
@@ -339,6 +387,7 @@ if __name__ == "__main__":
     test_budget()
     test_scope()
     test_resolve_slug()
+    test_read_apply_ready()
     test_read_stage()
     test_collect()
     test_render()

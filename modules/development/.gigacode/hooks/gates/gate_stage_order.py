@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
 import _stage
+import gate_spec_structure
 
 ESCAPE = ('If stages.json itself is broken, set "disableAllHooks": true in '
           ".gigacode/settings.json temporarily and report the issue.")
@@ -88,6 +89,43 @@ def _approved_contract_scope(slug, cfg):
     return ([g for g in sg if isinstance(g, str)] if isinstance(sg, list) else []), True
 
 
+def _apply_ready(slug):
+    """('ready'|'blocked', reason) -- whether slug's openspec change is
+    apply-ready (a valid tasks.md an agent could hand to `openspec apply`).
+    Shells to the openspec CLI (Stop-only, never predicate_holds -- B1).
+    CLI down/errors/times out -> fail-open fallback to a plain tasks.md
+    file_exists check, recorded via journal_skip so the skip is auditable."""
+    data = gate_spec_structure.openspec_instructions("apply", slug)
+    if data is None:
+        _lib.journal_skip("gate_stage_order",
+                           "apply_ready_cli_unavailable: %s" % slug)
+        tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
+        return ("ready" if os.path.isfile(tasks) else "blocked"), "fallback"
+    state = str(data.get("state"))
+    return ("ready" if state in ("ready", "all_done") else "blocked"), state
+
+
+def _materialize_apply_ready(slug, state):
+    """Write docs/development/<slug>/apply-ready.json (machine-owned, same
+    pattern as verdict.json) so the web observer/projection can show
+    apply-ready status without shelling to openspec themselves (B1). tree is
+    EXACTLY tasks.md -- not proposal/design, whose routine edits would
+    otherwise show a false pending to the read-model. Atomic tmp+os.replace
+    against a hot SSE reader observing the file mid-write. Caller wraps this
+    in try/except: a write failure here must never affect the Stop verdict."""
+    tasks_rel = "openspec/changes/%s/tasks.md" % slug
+    tree = {}
+    sha = _lib.file_sha256(os.path.join(_lib.root(), *tasks_rel.split("/")))
+    if sha:
+        tree[tasks_rel] = sha
+    out = _stage.artifact_path("docs/development/<slug>/apply-ready.json", slug)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    tmp = out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump({"state": state, "tree": tree}, handle, ensure_ascii=False)
+    os.replace(tmp, out)
+
+
 def _stop_invariant():
     """Channel-INDEPENDENT enforcement at Stop: derive the flow's truth from the
     working tree, not from a tool call. Closes the gap that gate_stage_order's
@@ -96,6 +134,16 @@ def _stop_invariant():
     or changed source code without an approved contract covering it, blocks Stop —
     so the flow cannot be COMPLETED out of order regardless of write channel."""
     active = _stage.active_slugs()
+    ar_cache = {}
+
+    def apply_ready_cached(slug):
+        """Memoized _apply_ready: at most one openspec shell-out per slug per
+        Stop, shared between the T4 enforcement check below and the Task-5
+        materialization loop (both may want the same slug's state)."""
+        if slug not in ar_cache:
+            ar_cache[slug] = _apply_ready(slug)
+        return ar_cache[slug]
+
     try:
         doc = _stage.load_doc()
     except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -154,6 +202,31 @@ def _stop_invariant():
         test_globs = _lib.load_quality_gates().get("test_globs") or []
         prod = [p for p in changed if not _lib.matches_globs(p, test_globs)]
         impl_st = _implement_stage(stages)
+        # apply-ready (Task 4): "a plan must exist before code" made real.
+        # An openspec-flow slug (feature, or bug Tier 2 -- both author a real
+        # openspec change) with changed production code inside its OWN
+        # approved contract scope must have an apply-ready openspec change
+        # (a valid tasks.md), or Stop blocks. Bug Tier 0/1 has no openspec
+        # change at all -- red-fact (below) gates it instead, so it is
+        # excluded by is_openspec_flow before marker_valid/scope is even
+        # consulted. Reuses `prod`/`cfg` already derived above -- no extra
+        # git call (channel-independent contract).
+        if prod:
+            for slug in sorted(active):
+                ttype, tier = _stage.flow_profile(slug)
+                is_openspec_flow = ttype == "feature" or (ttype == "bug" and tier == 2)
+                if not is_openspec_flow or not _stage.marker_valid(slug, "contract"):
+                    continue
+                scope, ok = _approved_contract_scope(slug, cfg)
+                if not ok or not any(_lib.matches_globs(p, scope) for p in prod):
+                    continue  # this slug's own scope owns none of the changed prod code
+                state, why = apply_ready_cached(slug)
+                if state != "ready":
+                    bad.append(
+                        "apply-ready: у '%s' изменён прод-код, но openspec-план "
+                        "не готов к apply (%s) — доведи change до валидного "
+                        "tasks.md (openspec instructions apply --change %s)"
+                        % (slug, why, slug))
         for slug in sorted(active):
             ttype, tier = _stage.flow_profile(slug)
             if ttype != "bug" or tier is None or tier > 1:
@@ -198,6 +271,23 @@ def _stop_invariant():
                     "или behavior_change: true для Tier 2); правка intake "
                     "перевзведёт intake-чекпоинт (подтвердит человек)"
                     % (len(prod), cap))
+    # Task 5: materialize the read-model artifact for every openspec-flow slug
+    # with an approved contract, INDEPENDENT of changed/prod/bad above -- so
+    # the observer can show "plan ready for implement" as soon as the contract
+    # is confirmed, not only once code has started changing. A side-effect
+    # that runs before every exit path (both block and allow) and never
+    # affects the verdict itself (write failure is swallowed).
+    for slug in sorted(active):
+        ttype, tier = _stage.flow_profile(slug)
+        if not (ttype == "feature" or (ttype == "bug" and tier == 2)):
+            continue
+        if not _stage.marker_valid(slug, "contract"):
+            continue
+        state, _why = apply_ready_cached(slug)
+        try:
+            _materialize_apply_ready(slug, state)
+        except OSError:
+            pass  # observer read-model write failure must not affect Stop
     if bad:
         return {"decision": "block", "reason": (
             "Stop: порядок флоу нарушен (возможна запись мимо стопов, напр. через "
@@ -283,6 +373,14 @@ def run(event):
         if glob and _lib.matches_globs(path, [glob]):
             fslug = _stage.slug_from_path(path)
             appr = rule.get("approval", "")
+            # proposal.md ownership is flow-aware (bug Tier 2 authors it on
+            # contract): freeze after the OWNER stage's approval so the freeze,
+            # the routing (target_stage) and the binding (approval_candidates)
+            # all key off the same stop. Feature/bug Tier 0/1 -> intake (the
+            # static rule's value); bug Tier 2 -> contract.
+            if fslug and _lib.matches_globs(
+                    path, ["openspec/changes/*/proposal.md"]):
+                appr = _stage.proposal_owner_stage(fslug)
             if fslug and _stage.marker_valid(fslug, appr):
                 return {"decision": "block", "reason": (
                     "'%s' заморожен: действует подтверждение approval:%s, "
