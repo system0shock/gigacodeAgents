@@ -94,21 +94,30 @@ def active_changes():
 
 
 def _bug_tierless_exempt():
-    """True only when EVERY active flow is a bug Tier 0/1. Those tiers create no
-    openspec change by design — their guarantee is the machine red-fact
-    (gate_repro) plus the red-evidence Stop invariant (gate_stage_order), not an
+    """True only when EVERY active flow is a bug Tier 0/1 with a CONFIRMED
+    intake (valid approval:intake marker). Those tiers create no openspec
+    change by design — their guarantee is the machine red-fact (gate_repro)
+    plus the red-evidence Stop invariant (gate_stage_order), not an
     openspec/changes/<id>/. For features, bug Tier 2, or code changed with no
     active flow, the anti-flow-theater block below must stay armed, so this
     returns False (there must be at least one active slug and all of them must
     be tierless bugs). active_slugs() shells out to git — Stop is not the
-    read-only projection/observer path, so this call is allowed here."""
+    read-only projection/observer path, so this call is allowed here.
+
+    The marker check is defense-in-depth: _stage.py's docstring invariant is
+    that tier is "only ever USED behind approval:intake" — a live but
+    UNCONFIRMED intake.json (forged task_type=bug/tier<=1, never run through
+    confirm) must not be enough to earn the exemption on its own, independent
+    of whatever gate_stage_order separately requires in the same Stop
+    aggregate."""
     active = _stage.active_slugs()
     if not active:
         return False
 
     def _tierless_bug(slug):
         ttype, tier = _stage.flow_profile(slug)
-        return ttype == "bug" and tier is not None and tier <= 1
+        return (ttype == "bug" and tier is not None and tier <= 1
+                and _stage.marker_valid(slug, "intake"))
 
     return all(_tierless_bug(s) for s in active)
 

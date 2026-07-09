@@ -750,6 +750,33 @@ def _write_bug_slug(fix, slug, intake):
     write_dev_dir(fix, slug, {"intake.json": json.dumps(intake)})
 
 
+# Mirrors _stage.APPROVAL_ARTIFACTS["intake"] / test_stage_order._APPROVAL_CANDIDATES:
+# the candidate paths an intake approval marker MAY bind to. A candidate is
+# bound iff present on disk at confirm time (see _stage.marker_valid).
+_INTAKE_APPROVAL_CANDIDATES = ["docs/development/%s/intake.json",
+                               "openspec/changes/%s/proposal.md"]
+
+
+def write_intake_marker(root_dir, slug):
+    """Write a VALID docs/development/<slug>/intake.ok approval marker: a
+    sha256_map keyed by whichever intake candidates exist on disk, hashed to
+    their CURRENT bytes (mirrors confirm.write_approval / _stage.marker_valid).
+    Must be called AFTER the intake artifact(s) are written on disk."""
+    adir = os.path.join(root_dir, ".gigacode", "approvals", slug)
+    os.makedirs(adir, exist_ok=True)
+    smap = {}
+    for tmpl in _INTAKE_APPROVAL_CANDIDATES:
+        rel = tmpl % slug
+        src = os.path.join(root_dir, *rel.split("/"))
+        if os.path.isfile(src):
+            with open(src, "rb") as handle:
+                smap[rel] = hashlib.sha256(handle.read()).hexdigest()
+    payload = {"stage": "intake", "slug": slug, "ts": "2026-07-09T00:00:00+0000",
+               "by": "test", "via": "cli", "sha256_map": smap}
+    with open(os.path.join(adir, "intake.ok"), "w", encoding="utf-8") as handle:
+        json.dump(payload, handle)
+
+
 def test_spec_structure_stop_bug_exemption():
     """CRITICAL: gate_spec_structure Stop must NOT demand an openspec/changes/
     for bug Tier 0/1 — those tiers create no openspec change by design (their
@@ -758,22 +785,40 @@ def test_spec_structure_stop_bug_exemption():
     code changed outside any flow."""
     gate = load_gate("gate_spec_structure")
 
-    # bug Tier 0 slug + changed production code + NO openspec change -> allow
+    # bug Tier 0 slug + CONFIRMED intake (valid marker) + changed production
+    # code + NO openspec change -> allow. The marker reflects the real path:
+    # exempt is only ever earned after a human ran confirm on intake.
     with fixture_root() as fix:
         _write_bug_slug(fix, "fix-cart-npe", BUG_INTAKE_TIER0)
+        write_intake_marker(fix, "fix-cart-npe")
         write_code_file(fix)  # src/Foo.kt = production-code change
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
         check("ss_stop_exempts_bug_tier0", result["decision"] == "allow", result)
 
-    # bug Tier 1 (root cause is a hypothesis) -> allow
+    # bug Tier 1 (root cause is a hypothesis), confirmed intake -> allow
     with fixture_root() as fix:
         _write_bug_slug(fix, "fix-cart-hyp",
                         dict(BUG_INTAKE_TIER0, root_cause_status="hypothesis"))
+        write_intake_marker(fix, "fix-cart-hyp")
         write_code_file(fix)
         init_git(fix)
         result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
         check("ss_stop_exempts_bug_tier1", result["decision"] == "allow", result)
+
+    # SECURITY (defense-in-depth): bug Tier 0 slug but intake was NEVER
+    # confirmed (no approvals/<slug>/intake.ok) -> the exemption must NOT
+    # fire. A forged/unconfirmed intake.json (task_type=bug, tier<=1) must
+    # not be enough to skip the anti-flow-theater block on its own; _stage.py's
+    # docstring invariant is "tier used only behind approval:intake" and this
+    # gate must honor it independently of gate_stage_order.
+    with fixture_root() as fix:
+        _write_bug_slug(fix, "fix-cart-unconfirmed", BUG_INTAKE_TIER0)
+        write_code_file(fix)
+        init_git(fix)
+        result = gate.run({"hook_event_name": "Stop", "last_assistant_message": "done"})
+        check("spec_structure_stop_no_exempt_when_intake_unconfirmed",
+              result["decision"] == "block", result)
 
     # REGRESSION LOCK: a feature slug with changed code and no openspec change
     # must STILL block (anti-flow-theater guarantee preserved).
