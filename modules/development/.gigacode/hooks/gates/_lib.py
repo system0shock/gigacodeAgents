@@ -53,6 +53,66 @@ def load_quality_gates():
         return {}
 
 
+def test_config():
+    cfg = load_quality_gates().get("test")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def reactor_modules(test_cfg):
+    reactor = test_cfg.get("reactor")
+    mods = reactor.get("modules") if isinstance(reactor, dict) else None
+    return [m for m in mods if isinstance(m, dict) and m.get("name")] if mods else []
+
+
+def module_by_name(test_cfg, name):
+    for m in reactor_modules(test_cfg):
+        if m.get("name") == name:
+            return m
+    return None
+
+
+def module_for_path(path, test_cfg):
+    norm = path.replace("\\", "/").lstrip("./")
+    best = None
+    for m in reactor_modules(test_cfg):
+        prefix = (m.get("path") or "").replace("\\", "/").rstrip("/") + "/"
+        if prefix != "/" and norm.startswith(prefix):
+            if best is None or len(prefix) > len(best[0]):
+                best = (prefix, m)
+    return best[1] if best else None
+
+
+def _passthrough_names(*cfgs):
+    names = []
+    for cfg in cfgs:
+        for n in (cfg.get("env_passthrough") or []):
+            if isinstance(n, str) and n not in names:
+                names.append(n)
+    return names
+
+
+def build_test_env(test_cfg, module_cfg=None):
+    env = dict(os.environ)
+    for source in (test_cfg.get("env"), (module_cfg or {}).get("env")):
+        if isinstance(source, dict):
+            for k, v in source.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    env[k] = v
+    for name in _passthrough_names(test_cfg, module_cfg or {}):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
+
+
+def injected_env_keys(test_cfg, module_cfg=None):
+    keys = set()
+    for source in (test_cfg.get("env"), (module_cfg or {}).get("env")):
+        if isinstance(source, dict):
+            keys.update(k for k in source if isinstance(k, str))
+    keys.update(_passthrough_names(test_cfg, module_cfg or {}))
+    return sorted(keys)
+
+
 def load_router_config():
     """router.config.json as a dict ({} on any trouble) — for gates that need
     router-level knobs (stop_block_budget) without hardcoding defaults twice."""
