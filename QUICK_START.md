@@ -25,6 +25,20 @@ npm install -g @fission-ai/openspec@1.4.1
 
 ## 2. Разработка (dev-flow) — в `modules/development/`
 
+Для установки в свежий проект перенесите содержимое `modules/development/` в
+его корень, включая `AGENTS.md` и `docs/`; существующий `.gitignore` объедините.
+Поставляемый `quality-gates.json` — демонстрационный Gradle-профиль. До первой
+задачи настройте `test.command`, `test.single_command`, `test_globs`, а для
+монорепозитория — `test.reactor.modules`. Следующие команды выполняйте из
+корня целевого проекта:
+
+```bash
+python .gigacode/hooks/gates/test_preflight.py --suite --all --dry-run
+python .gigacode/hooks/gates/test_preflight.py --suite --all
+```
+
+Подробности и reactor-пример: [quality-gates.md](modules/development/docs/quality-gates.md).
+
 Windows:
 
 ```powershell
@@ -58,10 +72,9 @@ gigacode
 
 | Стадия | Артефакт | Чем открывается следующая |
 |---|---|---|
-| **intake** | `docs/development/<slug>/intake.json` | человек: `confirm.py intake <slug>` |
-| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` | человек: `confirm.py contract <slug>` |
-| **plan** | `openspec/changes/<slug>/{proposal,design,tasks}.md` | — (scope уже заморожен) |
-| **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: гейт сам пишет `verdict.json` по реальной сборке/тестам |
+| **intake** | `intake.json` + `proposal.md` и spec-дельты | человек: `confirm.py intake <slug>` |
+| **contract** (заморозка scope) | `contract.json` + `tasks.md` (+ `design.md`, если нужен) | человек: `confirm.py contract <slug>` |
+| **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: dispatcher выбирает reactor-тесты или полный fallback и пишет `verdict.json` |
 | **delivery** | `docs/development/<slug>/pr-summary.md` | открывается только при `verdict.json = pass` |
 
 Подтверждение стадии (выполняет человек во втором терминале, `slug` — имя задачи

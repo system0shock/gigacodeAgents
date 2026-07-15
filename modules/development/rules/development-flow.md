@@ -49,7 +49,8 @@ Implementation invariants:
 3. `repro` (только bug, Tier 0/1) — падающий регрессионный тест →
    декларация в `repro-request.json`; машина пишет red-факт в `repro.json`.
 4. implement + verify — код строго в рамках `scope_globs`; на Stop машина
-   пишет `verdict.json` из реального exit-кода `test.command`.
+   выбирает reactor-тесты по изменённым модулям либо полный `test.command` и
+   пишет `verdict.json` из реального exit-кода.
 5. `delivery` — `pr-summary.md` доступен только при `verdict: pass`.
 
 На точке остановки — заверши ход и жди подтверждения; не обходи блок другим

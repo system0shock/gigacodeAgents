@@ -25,7 +25,8 @@
 - `openspec/` — `config.yaml` и `specs/` (спека как текущая истина).
 - `rules/` — git-safety, language-policy, development-flow, openspec, code-style, testing.
 - `scripts/` — билдер карты модулей + smoke-проверки.
-- `docs/` — `USER-GUIDE.md`, `flow-overview.md`, шаблоны и артефакты задач (`development/<slug>/`).
+- `docs/` — `USER-GUIDE.md`, `quality-gates.md`, `flow-overview.md`, шаблоны и артефакты задач (`development/<slug>/`).
+- `AGENTS.md` — сквозной контракт главной сессии, который инжектится на старте.
 
 ## Требования
 
@@ -61,14 +62,20 @@ gigacode
 /develop-feature plan-only payment retry; критерии приёмки: повторять упавший вызов один раз после транзиентного таймаута
 ```
 
-Багфикс — `/fix-bug plan-only <симптом; ожидаемое vs фактическое; шаги>`. Полный
-разбор флоу, гейтов и настройки под стек — в [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md).
+Багфикс — `/fix-bug plan-only <симптом; ожидаемое vs фактическое; шаги>`.
+
+Перед первой реальной задачей замените демонстрационный Gradle-профиль в
+`.gigacode/quality-gates.json` настройками проекта и проверьте его через
+`test_preflight.py --suite --all`; инструкция — в
+[`docs/quality-gates.md`](docs/quality-gates.md). Полный разбор флоу и гейтов —
+в [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md).
 
 ## Адаптация для командного репозитория
 
 Используйте модуль как корень проекта. В `settings.json` храните только
 безопасные для проекта значения — без secrets, токенов и персональных путей.
 Защищённые ветки/пути — в `rules/git-safety.md`; команды линта/сборки/тестов — в
-`.gigacode/quality-gates.json` (см. раздел «Настройка под ваш стек» в USER-GUIDE).
+`.gigacode/quality-gates.json` (схема, flat/reactor-примеры и preflight — в
+[`docs/quality-gates.md`](docs/quality-gates.md)).
 Если ваш форк GigaCode ожидает `.gigacode/` в другом месте, сохраните внутреннюю
 структуру модуля и измените только внешний путь.

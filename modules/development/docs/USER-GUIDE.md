@@ -90,7 +90,9 @@ python scripts/build_module_map.py       # граф -> .gigacode/context/module-
 
 ### Шаг 2. Поставьте шаблон в репозиторий
 
-Шаблон — это набор каталогов, которые копируются в корень вашего проекта:
+Перенесите содержимое `modules/development/` в корень проекта, не копируя
+временные каталоги (`.pytest_cache`, `__pycache__`). Существующие файлы вроде
+`.gitignore` объединяйте, а не перезаписывайте вслепую. В рабочем проекте нужны:
 
 ```text
 .gigacode/   настройки, хуки (роутер + гейты), скиллы, команды, агенты
@@ -98,6 +100,9 @@ openspec/    конфиг и каталог спецификаций
 rules/       правила: git-safety, language-policy, development-flow, openspec,
              code-style, testing
 scripts/     билдер карты модулей + smoke-проверки
+docs/        пользовательская справка, шаблоны и будущие артефакты задач
+AGENTS.md    сквозной контракт главной сессии
+.serena/     конфигурация Serena (опционально)
 ```
 
 После копирования адаптируйте под команду (детали — в `README.md`):
@@ -133,7 +138,25 @@ scripts/     билдер карты модулей + smoke-проверки
 роль в `.gigacode/agents/*.md`). Редактируется командой как обычный файл в
 корне.
 
-### Шаг 3. Проверьте установку
+### Шаг 3. Настройте quality gates
+
+Поставляемый `.gigacode/quality-gates.json` — **демонстрационный Gradle-профиль,
+а не автоопределение стека**. До первой задачи человек должен настроить как
+минимум `test.command`, `test.single_command` и `test_globs`. Для монорепозитория
+добавьте карту `test.reactor.modules`; неизвестные пути намеренно откатываются
+на полный `test.command`.
+
+Проверьте конфигурацию тем же resolver'ом, который использует Stop-гейт:
+
+```bash
+python .gigacode/hooks/gates/test_preflight.py --suite --all --dry-run
+python .gigacode/hooks/gates/test_preflight.py --suite --all
+```
+
+Полная схема, плоский и reactor-примеры, env/cwd и диагностика bug-repro — в
+[`quality-gates.md`](quality-gates.md).
+
+### Шаг 4. Проверьте установку
 
 ```powershell
 .\scripts\smoke-check.ps1      # Windows
@@ -148,7 +171,7 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 > сборки GigaCode с матчерами в `router.config.json` — см. раздел «Проверка
 > семантики хуков» в `README.md` (`hook_probe.py`).
 
-### Шаг 4. Запустите первую задачу
+### Шаг 5. Запустите первую задачу
 
 Откройте сессию GigaCode в корне репозитория (`gigacode`) и наберите:
 
@@ -205,7 +228,7 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 | `preflight_check` | отправка запроса | **блок** пустой/невалидной dev-задачи |
 | `gate_stage_order` | перед записью файла, завершение | **блок**: запись артефакта следующей стадии до выполнения условия входа (intake_complete, approval, verdict); **блок**: правка замороженного `contract.json` после подтверждения (frozen_after) |
 | `gate_scope_guard` | перед записью файла | **ask**: code-файл вне замороженного `scope_globs` |
-| `gate_verdict` | завершение | пишет машинный `verdict.json` из exit-кода `test.command` (не блокирует сам — блокирует stage_order на delivery) |
+| `gate_verdict` | завершение | выбирает reactor-команду по изменённым модулям или безопасный полный `test.command`, запускает её и пишет машинный `verdict.json` (delivery блокирует stage_order) |
 | `gate_integrity` | завершение | **блок** при расхождении `.gigacode/**` с манифестом целостности (fail-open, пока манифест не создан) |
 
 Принцип: **блокирует только детерминированное** (git, валидатор спеки, линтер,
@@ -307,7 +330,7 @@ openspec, language-policy) и карту модулей. git-safety в конт�
 |---|---|---|
 | **intake** | `docs/development/<slug>/intake.json` + `openspec/changes/<slug>/proposal.md` (+ спек-дельты, id change = slug) | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
 | **contract** (заморозка scope) | `docs/development/<slug>/contract.json` + `openspec/changes/<slug>/tasks.md` (+ `design.md`, если нужен) | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
-| **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: на Stop `gate_verdict` пишет `verdict.json` по exit-коду `test.command` |
+| **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: на Stop `gate_verdict` запускает выбранные reactor-тесты либо полный fallback и пишет `verdict.json` |
 | **delivery** | `docs/development/<slug>/pr-summary.md` | открывается только при `verdict.json = pass` |
 
 Рестейт задачи словами агента (in/out scope, открытые вопросы) — то, что вы
@@ -404,16 +427,22 @@ intake (до подтверждения); `tasks.md` — на contract (всег
 ## Настройка под ваш стек
 
 Языковая специфика живёт в одном файле `.gigacode/quality-gates.json`, не в коде
-гейтов. Пример для Kotlin/Java + Gradle:
+гейтов. Файл из шаблона — демонстрационный Gradle-профиль: он не означает, что
+стек определился автоматически, и должен быть адаптирован человеком до первой
+задачи. Минимальный плоский вариант для Kotlin/Java + Gradle:
 
 ```json
 {
-  "lint": [
-    { "command": "./gradlew ktlintCheck detekt", "applies_to": ["**/*.kt", "**/*.kts"], "timeout_seconds": 300 },
-    { "command": "./gradlew checkstyleMain", "applies_to": ["**/*.java"], "timeout_seconds": 300 }
-  ],
+  "lint": { "command": "./gradlew ktlintCheck detekt", "applies_to": ["**/*.kt", "**/*.kts", "**/*.java"], "timeout_seconds": 300 },
   "build": { "command": "./gradlew compileKotlin compileTestKotlin", "timeout_seconds": 600 },
-  "test":  { "command": "./gradlew test" },
+  "test": {
+    "command": "./gradlew test",
+    "single_command": "./gradlew test --tests {test_id}",
+    "timeout_seconds": 600,
+    "env": {},
+    "env_passthrough": []
+  },
+  "test_globs": ["**/src/test/**", "**/*Test.kt", "**/*Test.java"],
   "clean_code": { "max_file_lines": 400, "max_function_lines": 60, "placeholder_markers": ["TODO", "FIXME", "XXX"] }
 }
 ```
@@ -422,9 +451,15 @@ intake (до подтверждения); `tasks.md` — на contract (всег
   Исключение — `test.command`: без него `gate_verdict` на завершении пишет
   `verdict.json` с `result: "fail"`, и стадия delivery (`pr-summary.md`)
   не откроется. Для рабочего флоу настройте реальную команду тестов.
+- `test.single_command` с `{test_id}` нужен для машинного red-факта Tier 0/1;
+  `test_globs` добавляются к scope такого бага до стадии repro.
+- Без `test.reactor` сохраняется прежнее поведение: Stop запускает полный
+  `test.command`. С reactor изменённые code-пути сопоставляются модулям; любой
+  неизвестный путь безопасно возвращает полный прогон.
 - На Windows используйте `gradlew.bat ...`, на Linux/macOS — `./gradlew ...`.
-- `test.command` гоняют двое: агент `verifier` (evidence в `verification.md`)
-  и гейт `gate_verdict` на Stop (машинный вердикт — именно он открывает delivery).
+- `verifier` фиксирует evidence в `verification.md`, а `gate_verdict` на Stop
+  независимо выполняет разрешённую dispatcher'ом команду и создаёт машинный
+  вердикт — именно он открывает delivery.
 
 > **Windows и `NoDefaultCurrentDirectoryInExePath`.** По умолчанию Windows
 > устанавливает переменную `NoDefaultCurrentDirectoryInExePath`, из-за которой
@@ -434,7 +469,8 @@ intake (до подтверждения); `tasks.md` — на contract (всег
 > "build": { "command": "cmd /c .\\gradlew.bat compileKotlin compileTestKotlin", "timeout_seconds": 600 }
 > ```
 
-Полная справка по конфигурации и адаптации — в `README.md`.
+Полная справка по полям reactor-модулей, env/cwd, Maven/Gradle и read-only
+preflight — в [`quality-gates.md`](quality-gates.md).
 
 ---
 

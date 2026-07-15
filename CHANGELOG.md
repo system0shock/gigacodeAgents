@@ -5,6 +5,20 @@
 интеграционную ветку. Ветка `unstable` — пре-релизная: изменения ниже до
 пометки «stable» могут уточняться.
 
+## 2026-07-09/15 — Module/env-aware тесты и пользовательский bootstrap
+
+- `gate_verdict` выбирает тесты по затронутым reactor-модулям и сохраняет
+  `test_selection`; неизвестные code-пути fail-safe откатываются на полный
+  `test.command`. Плоская конфигурация осталась обратно совместимой.
+- Общие и module-level env, безопасный module cwd, `{module}`/`{modules}` и
+  ручной override `GIGACODE_TEST_MODULES`; targeted bug-repro валидирует модуль,
+  test-файлы и различает `red` / `not-red` / инфраструктурный `error`.
+- Read-only `test_preflight.py` проверяет suite/repro через тот же resolver без
+  записи machine-owned артефактов.
+- Пользовательские документы теперь честно называют поставляемый
+  `quality-gates.json` демонстрационным Gradle-профилем, описывают flat/reactor
+  настройку свежего проекта, preflight и порядок создания integrity baseline.
+
 ## 2026-07-03 — Скилл-слой: единый контракт и тонкие команды (P3)
 
 - **`modules/development/AGENTS.md`** — cross-cutting контракт модуля

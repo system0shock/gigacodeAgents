@@ -135,16 +135,20 @@ Never run destructive git operations, force pushes, branch deletion, or remote U
      огромную группу (>5 пунктов по разным файлам) разбей по смыслу.
    - После coder: lightweight-проверка — `compile` (`mvnw compile -q` /
      `gradlew compileJava`) для структурных групп, или targeted test
-     (`mvnw test -Dtest=<TestClass>`) для групп-тестов. **Полный test suite —
-     только на финальном Stop** (`gate_verdict`), не запускай его в цикле.
+     (`mvnw test -Dtest=<TestClass>`) для групп-тестов. **Финальный suite,
+     выбранный dispatcher'ом, — только на Stop** (`gate_verdict`): reactor для
+     затронутых модулей, безопасный полный fallback при неизвестном пути.
    - Отметь `[x]` выполненные пункты группы (checkbox-обновления разрешены —
      tasks.md не frozen).
    - Повторяй, пока все группы не закрыты.
    - После всех `[x]` → **ЗАВЕРШИ ХОД**: Stop запустит `gate_verdict`
-     (полный `test.command` → `verdict.json`).
-7. `verifier`: прогон настроенной `test.command`, evidence в `verification.md`.
-8. **СТОП (машина):** заверши ход — на Stop `gate_verdict` запустит
-   `test.command` и запишет `verdict.json`. `pr-summary.md` пиши только
+     (reactor-выбор или полный `test.command` → `verdict.json`).
+7. `verifier`: прогони подходящую команду из quality-gates и зафиксируй evidence
+   в `verification.md`; resolver можно проверить через
+   `test_preflight.py --suite --changed --dry-run`.
+8. **СТОП (машина):** заверши ход — на Stop `gate_verdict` независимо выберет
+   reactor-команду или полный fallback и запишет `verdict.json`.
+   `pr-summary.md` пиши только
    следующим ходом и только при `result: "pass"`; при `fail` — чини причину
    из `findings` и снова завершай ход.
 
@@ -265,7 +269,8 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
   критериям выше) (+ `openspec validate --strict`)** → ЗАВЕРШИ ХОД: handoff
   про `confirm.py contract <slug>`. Не пиши production-код в том же ответе.
 - **После правок кода (coder)** → ЗАВЕРШИ ХОД: Stop запустит `gate_verdict`
-  (реальный `test.command`), который запишет `verdict.json`. Не пиши
+  (reactor-выбор по изменённым модулям либо реальный полный `test.command`) и
+  запишет `verdict.json`. Не пиши
   `pr-summary.md` до `result: "pass"`.
 - **На PreToolUse-deny со словом «СТРУКТУРНАЯ ОСТАНОВКА»** → НЕМЕДЛЕННО ЗАВЕРШИ
   ход. Не ищи обход: другой путь, инструмент или shell. Выдай одну строку handoff
@@ -299,7 +304,8 @@ fail-closed). На точке валидации **ОСТАНОВИСЬ и ус�
 - **delivery → нужен прошедший verdict (машина).** Запись
   `docs/development/<slug>/pr-summary.md` заблокирована, пока `verdict.json` не
   получит `result: "pass"`. Вердикт производит **`gate_verdict` на Stop** из
-  реального exit-кода `test.command` — не агент: `verdict.json` machine-owned,
+  реального exit-кода reactor-команды либо полного `test.command` — не агент:
+  `verdict.json` machine-owned,
   попытка записать его файловым инструментом блокируется (нельзя проставить
   `pass` вручную). Чтобы пройти — добейся, чтобы тесты реально прошли.
 

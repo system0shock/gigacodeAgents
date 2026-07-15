@@ -6,8 +6,9 @@ JUnit 5, Kafka, асинхрон).
 
 ## 1. Запуск
 
-Шаблон ставится копированием в репозиторий: `.gigacode/` (настройки, агенты,
-скиллы, хуки), `openspec/`, `rules/`, `scripts/`. Никакой установки кроме
+Шаблон ставится переносом содержимого `modules/development/` в репозиторий:
+`.gigacode/`, `openspec/`, `rules/`, `scripts/`, `docs/` и корневой `AGENTS.md`
+(существующий `.gitignore` объединяется). Никакой установки кроме
 Python и Node для хуков (хуки идут через кросс-платформенный лаунчер
 `node .gigacode/hooks/run-hook.cjs`, который сам находит Python) и
 (опционально) MCP-серверов.
@@ -99,7 +100,7 @@ intake (главная сессия): intake.json + OpenSpec proposal.md/дел�
 | `PreToolUse(Write/Edit)` | existing_code | **advisory**: «похожий символ уже есть в X» (только новые файлы) |
 | `PreToolUse(Write/Edit)`, `Stop` | stage_order | **блок**: запись артефакта следующей стадии до выполнения её условия входа (intake_complete, approvals человека, verdict); **блок** правки замороженного `contract.json` после подтверждения (frozen_after) |
 | `PreToolUse(Write/Edit)` | scope_guard | **ask** на code-запись вне замороженного `scope_globs` |
-| `Stop` | verdict | машинный `verdict.json` из exit-кода `test.command` (открывает delivery) |
+| `Stop` | verdict | выбор reactor-тестов по изменённым модулям или полный fallback; машинный `verdict.json` из реального exit-кода открывает delivery |
 | `Stop` | integrity | сверка `.gigacode/**` с манифестом целостности (fail-open без манифеста) |
 | `PostToolUse(Write/Edit)` | spec_structure, lint, clean_code | strict-валидация change + блок по линтеру; эвристики — предупреждение |
 | `Stop` | validate_output, spec_structure, build | блок (триггер по рабочему дереву) до полных артефактов, валидных changes и зелёного билда; блоки постоянны — чинятся самим агентом |
@@ -126,19 +127,16 @@ smoke-проверок.
 ## 7. Покрытие стека: Kotlin, Java, JUnit 5, Kafka, асинхрон
 
 Языковая специфика живёт в одном файле `.gigacode/quality-gates.json`, не в
-коде гейтов:
+коде гейтов. Поставляемое содержимое — демонстрационный Gradle-профиль, который
+человек обязан адаптировать до первой задачи. Минимум: полный `test.command`,
+адресный `test.single_command` и `test_globs`.
 
-```json
-{
-  "lint": [
-    { "command": "./gradlew ktlintCheck detekt", "applies_to": ["**/*.kt"] },
-    { "command": "./gradlew checkstyleMain", "applies_to": ["**/*.java"] }
-  ],
-  "build": { "command": "./gradlew compileKotlin compileTestKotlin" },
-  "test":  { "command": "./gradlew test" },
-  "clean_code": { "max_file_lines": 400, "max_function_lines": 60 }
-}
-```
+Для монорепозитория `test.reactor.modules` сопоставляет code-пути стабильным
+именам/координатам модулей. Stop запускает затронутые координаты и их явные
+`depends_on`; неизвестный путь даёт безопасный fallback на полный suite.
+Фактические mode/coordinates сохраняются в `verdict.json.test_selection`.
+Полная схема, env/cwd, Maven/Gradle-примеры и preflight — в
+[`quality-gates.md`](quality-gates.md).
 
 Специфика Kafka и асинхрона закрывается в трёх местах:
 

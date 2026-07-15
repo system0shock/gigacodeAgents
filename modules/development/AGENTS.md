@@ -39,8 +39,9 @@
    машина запускает тест и пишет red-факт в `repro.json`.
 4. **implement** — код строго внутри `scope_globs` (запись вне даст ask у
    человека — не планируй overshoot молча).
-5. **verify → delivery** — заверши ход: на Stop машина запишет `verdict.json`
-   из реального exit-кода `test.command`; `pr-summary.md` пиши только при
+5. **verify → delivery** — заверши ход: на Stop машина выберет reactor-тесты
+   по изменённым модулям либо безопасный полный `test.command` и запишет
+   `verdict.json` из реального exit-кода; `pr-summary.md` пиши только при
    `result: "pass"`.
 
 Для багов тир вычисляется из полей intake, а не выбирается: изменение

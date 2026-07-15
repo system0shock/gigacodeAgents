@@ -6,7 +6,8 @@
 > IMPORTANT/MINOR ограничения — см.
 > [`docs/enforcement-limitations.md`](docs/enforcement-limitations.md). Не для
 > прод-использования без ревью. Перед деплоем включите backstop'ы (integrity
-> baseline) и правьте `quality-gates.json` под свой стек.
+> baseline) и настройте `quality-gates.json` под свой стек по
+> [руководству](modules/development/docs/quality-gates.md).
 
 Монорепозиторий проектных флоу GigaCode для агентной разработки. Каждый флоу
 самодостаточен и открывается как корень проекта для `gigacode`. Хуки превращают
@@ -23,9 +24,9 @@
 - **Разработка (dev-flow)** — в [`modules/development/`](modules/development/)
   (`.gigacode/`, `rules/`, `scripts/`, `openspec/`). Команды `/develop-feature`
   и `/fix-bug`; git-safety, quality gates, OpenSpec, артефакты задачи. В режиме
-  `implement` — фиксированные стадии **intake → contract → plan → implement →
-  delivery** с человеческими чекпойнтами (`confirm.py`, агенту самоодобрение
-  закрыто) и **машинным вердиктом**: доставка открывается только реальным
+  `implement` — фиксированные стадии **intake → contract → implement →
+  delivery** (план OpenSpec собирается внутри intake/contract) с человеческими
+  чекпойнтами (`confirm.py`, агенту самоодобрение закрыто) и **машинным вердиктом**: доставка открывается только реальным
   `pass`. За живым ходом флоу можно следить в **обсервере** (веб-панель,
   `python .gigacode/hooks/observer.py` → http://127.0.0.1:8787).
   📖 [modules/development/README.md](modules/development/README.md) ·
