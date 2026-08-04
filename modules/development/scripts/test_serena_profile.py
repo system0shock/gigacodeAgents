@@ -150,6 +150,40 @@ def test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager, allow_e
     finally:
         tmp.cleanup()
 
+def test_invalid_json_reports_error_and_preserves_file(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
+    try:
+        path.write_text("{", encoding="utf-8")
+        before = path.read_bytes()
+
+        assert manager.main(["status", "--settings", str(path)]) == 2
+        assert path.read_bytes() == before
+    finally:
+        tmp.cleanup()
+
+def test_non_utf8_file_reports_error_and_preserves_file(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
+    try:
+        path.write_bytes(b"\xff\xfe\x00\x01 not utf-8 \xff")
+        before = path.read_bytes()
+
+        assert manager.main(["status", "--settings", str(path)]) == 2
+        assert path.read_bytes() == before
+    finally:
+        tmp.cleanup()
+
+def test_bom_prefixed_settings_loads(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
+    try:
+        settings = settings_at(path)
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps(settings).encode("utf-8"))
+
+        assert manager.main(["status", "--settings", str(path)]) == 0
+        assert manager.classify(manager.load_settings(path)) == manager.DISABLED
+    finally:
+        tmp.cleanup()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-enabled-profile", action="store_true")
@@ -162,6 +196,9 @@ def main(argv=None):
     test_enable_without_binaries_preserves_file(manager, args.allow_enabled_profile)
     test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager, args.allow_enabled_profile)
     test_custom_serena_configuration_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
+    test_invalid_json_reports_error_and_preserves_file(manager, args.allow_enabled_profile)
+    test_non_utf8_file_reports_error_and_preserves_file(manager, args.allow_enabled_profile)
+    test_bom_prefixed_settings_loads(manager, args.allow_enabled_profile)
     test_malformed_hook_structure_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
     test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
     print("All Serena profile contract checks passed")
