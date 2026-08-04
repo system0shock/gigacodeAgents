@@ -307,4 +307,3 @@ git commit -m "test: record Qwen Serena-free acceptance"
 ```
 
 Present the full diff, commit list, automated results, and live evidence for explicit acceptance. Only after that acceptance may the branch be pushed and merged.
-
