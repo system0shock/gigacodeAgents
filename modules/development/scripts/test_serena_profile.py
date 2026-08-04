@@ -102,6 +102,8 @@ def test_custom_serena_configuration_is_inconsistent_and_unchanged(manager):
         assert manager.classify(settings_at(path)) == manager.INCONSISTENT
         assert manager.enable(path, which=lambda name: "C:/tools/" + name) == manager.INCONSISTENT
         assert path.read_bytes() == before
+        assert manager.disable(path) == manager.INCONSISTENT
+        assert path.read_bytes() == before
     finally:
         tmp.cleanup()
 
