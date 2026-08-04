@@ -50,7 +50,7 @@ def valid_settings_shape(settings):
         if not isinstance(entries, list):
             return False
         for entry in entries:
-            if not isinstance(entry, dict) or not isinstance(entry.get("hooks", []), list):
+            if not isinstance(entry, dict) or "hooks" not in entry or not isinstance(entry["hooks"], list):
                 return False
             if any(not isinstance(wrapper, dict) for wrapper in entry["hooks"]):
                 return False

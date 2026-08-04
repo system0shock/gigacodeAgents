@@ -126,6 +126,24 @@ def test_malformed_hook_structure_is_inconsistent_and_unchanged(manager):
     finally:
         tmp.cleanup()
 
+def test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager):
+    tmp, path = fixture_settings()
+    try:
+        settings = settings_at(path)
+        settings["mcpServers"]["serena"] = EXPECTED_SERVER
+        settings["hooks"]["SessionStart"] = [{}]
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        before = path.read_bytes()
+
+        assert manager.classify(settings_at(path)) == manager.INCONSISTENT
+        assert manager.enable(path, which=lambda name: "C:/tools/" + name) == manager.INCONSISTENT
+        assert path.read_bytes() == before
+        assert manager.disable(path) == manager.INCONSISTENT
+        assert path.read_bytes() == before
+        assert manager.main(["status", "--settings", str(path)]) == 3
+    finally:
+        tmp.cleanup()
+
 def main():
     test_baseline_has_no_serena_bootstrap()
     sys.path.insert(0, str(SCRIPTS))
@@ -134,6 +152,7 @@ def main():
     test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager)
     test_custom_serena_configuration_is_inconsistent_and_unchanged(manager)
     test_malformed_hook_structure_is_inconsistent_and_unchanged(manager)
+    test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager)
     print("All Serena profile contract checks passed")
 
 
