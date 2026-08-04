@@ -10,7 +10,8 @@
 
 📖 **Подробное руководство** (установка, быстрый старт, как устроен флоу,
 настройка под стек, что делать при блокировке): [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md).
-📖 **Обзор флоу** (запуск, артефакты, хуки, MCP, покрытие стека): [`docs/flow-overview.md`](docs/flow-overview.md).
+📖 **Обзор флоу** (запуск, артефакты, хуки, MCP, покрытие стека): [docs/flow-overview.md](docs/flow-overview.md).
+📖 **Приёмка Serena в Qwen** (живой прогон и фиксируемые доказательства): [docs/serena-qwen-acceptance.md](docs/serena-qwen-acceptance.md).
 🚀 **Быстрый старт** обеих флоу (Windows/Linux): [`../../QUICK_START.md`](../../QUICK_START.md) ·
 монорепозиторий: [`../../README.md`](../../README.md).
 

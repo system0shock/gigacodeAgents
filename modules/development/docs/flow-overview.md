@@ -117,7 +117,7 @@ Stop-блоки постоянны (без автодеградации): зас
 
 | Сервер | Зачем | Фолбэк |
 |---|---|---|
-| **Serena** | Семантический поиск символов через LSP — фундамент Search Before Create и индекса для инъекций. Java покрыт зрелым Eclipse JDT LS; **Kotlin LSP заметно слабее — обязательная проверка на нашем коде до ставки на него** | `rg` по паттернам символов |
+| **Serena** | Опциональный семантический поиск символов через LSP. Он выключен по умолчанию и не стартует сам: включите профиль `scripts/configure_serena.py enable`, затем перезапустите Qwen/GigaCode. Java покрыт зрелым Eclipse JDT LS; **Kotlin LSP заметно слабее — обязательная проверка на нашем коде до ставки на него** | `rg` или `git grep` |
 | **Context7** | Свежие доки библиотек при написании нового кода: Spring Kafka, kotlinx.coroutines, Reactor, JUnit 5 — против галлюцинаций API | знания модели + ручная проверка |
 | **Graphify** | Граф знаний репозитория; главное для нас — карта событийных потоков через топики, которой нет в символьном поиске; карта генерируется `scripts/build_module_map.py` из `graphify-out/graph.json` в `.gigacode/context/module-map.md` | ручная карта в journal.md |
 
@@ -156,3 +156,7 @@ smoke-проверок.
 коде (Java — надёжно); гейты не докажут корректность асинхронной логики — они
 ловят анти-паттерны и принуждают к процессу, а конкурентные баги по-прежнему
 ловятся тестами и ревью.
+
+## Serena: явное включение
+
+Serena выключена по умолчанию и не стартует сама. В каталоге модуля используйте `python scripts/configure_serena.py status`, `python scripts/configure_serena.py enable` или `python scripts/configure_serena.py disable`; после изменения профиля перезапустите Qwen/GigaCode. Базовый поиск — `rg` или `git grep`. `inconsistent` сохраняет пользовательскую конфигурацию. См. [`serena-qwen-acceptance.md`](serena-qwen-acceptance.md).

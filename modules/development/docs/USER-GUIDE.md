@@ -490,3 +490,6 @@ preflight — в [`quality-gates.md`](quality-gates.md).
 
 Журнал всех решений — `.gigacode/logs/decisions.jsonl`; по нему удобно тюнить
 систему и понимать, почему гейт сработал.
+## Serena: явное включение
+
+Serena выключена по умолчанию и не стартует сама. В каталоге `modules/development` используйте `python scripts/configure_serena.py status`, `python scripts/configure_serena.py enable` или `python scripts/configure_serena.py disable`; после изменения профиля перезапустите Qwen/GigaCode. Базовый поиск — `rg` или `git grep`. Состояние `inconsistent` сохраняет пользовательскую конфигурацию. Приёмочный сценарий: [`serena-qwen-acceptance.md`](serena-qwen-acceptance.md).
