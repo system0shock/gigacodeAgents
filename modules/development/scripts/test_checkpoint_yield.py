@@ -432,11 +432,15 @@ def test_checkpoint_state_and_lifecycle():
               {"session_id": "one"}), error)
         check("other_session_unlatched", not router.has_checkpoint_latch(
               {"session_id": "two"}))
+        check("second_session_arm_success", router.arm_checkpoint(
+              {"session_id": "two"}, [CHECKPOINT]) == "")
 
         prior, error = router.release_checkpoint({"session_id": "one"})
         check("prompt_release", prior and error == ""
               and not router.has_checkpoint_latch({"session_id": "one"}),
               (prior, error))
+        check("prompt_release_preserves_other_session",
+              router.has_checkpoint_latch({"session_id": "two"}))
 
         write(temp, "checkpoint-state.json", "{malformed")
         check("malformed_state_is_empty", router.load_checkpoint_state() == {
@@ -522,11 +526,16 @@ def test_checkpoint_effect_boundary():
             {"event": "PreToolUse", "tool_pattern": "^future_patch_tool$",
              "effect": "mutating", "gates": []},
             {"event": "PreToolUse", "tool_pattern": "^ReadFile$", "gates": []},
+            {"event": "PreToolUse", "tool_pattern": "^UnknownEffectTool$",
+             "effect": "unknown", "gates": []},
         ]}
         check("bash_is_mutating", router.is_mutating_event(
               cfg, "PreToolUse", "Bash", {"tool_name": "Bash"}))
         check("read_is_not_mutating", not router.is_mutating_event(
               cfg, "PreToolUse", "ReadFile", {"tool_name": "ReadFile"}))
+        check("unknown_effect_is_not_mutating", not router.is_mutating_event(
+              cfg, "PreToolUse", "UnknownEffectTool",
+              {"tool_name": "UnknownEffectTool"}))
 
         check("effect_arm_success", router.arm_checkpoint(
               {"session_id": "one"}, [CHECKPOINT]) == "")
@@ -542,6 +551,11 @@ def test_checkpoint_effect_boundary():
             {"session_id": "one", "tool_name": "ReadFile"},
             "PreToolUse", "ReadFile", cfg)
         check("latched_read_allows", final["decision"] == "allow", final)
+        final = router.decide(
+            {"session_id": "one", "tool_name": "UnknownEffectTool"},
+            "PreToolUse", "UnknownEffectTool", cfg)
+        check("latched_unknown_effect_allows",
+              final["decision"] == "allow", final)
         final = router.decide(
             {"session_id": "two", "tool_name": "WriteFile"},
             "PreToolUse", "WriteFile", cfg)
