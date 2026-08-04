@@ -102,9 +102,6 @@ if ($LASTEXITCODE -ne 0) { throw "test_gates.py failed" }
 python scripts/test_module_map.py
 if ($LASTEXITCODE -ne 0) { throw "test_module_map.py failed" }
 
-python scripts/test_serena_profile.py
-if ($LASTEXITCODE -ne 0) { throw "test_serena_profile.py failed" }
-
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {
   throw "Serena profile is inconsistent; no settings were changed"
@@ -114,6 +111,9 @@ switch ($serenaStatus) {
   "enabled" { Write-Host "Serena profile enabled" }
   default { throw "Unexpected Serena profile status: $serenaStatus" }
 }
+
+python scripts/test_serena_profile.py --allow-enabled-profile
+if ($LASTEXITCODE -ne 0) { throw "test_serena_profile.py failed" }
 
 $launcher = '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse
 if ($launcher -notmatch '"permissionDecision":\s*"deny"') {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Executable contract for the development Serena opt-in profile."""
+import argparse
 import importlib
 import json
 import shutil
@@ -16,10 +17,15 @@ EXPECTED_SERVER = {
 }
 
 
-def fixture_settings():
+def fixture_settings(manager, allow_enabled_profile=False):
     tmp = tempfile.TemporaryDirectory(prefix="dev-serena-profile-")
     path = Path(tmp.name) / "settings.json"
     shutil.copy(ROOT / ".gigacode" / "settings.json", path)
+    if allow_enabled_profile:
+        state = manager.classify(settings_at(path))
+        assert state != manager.INCONSISTENT
+        if state == manager.ENABLED:
+            assert manager.disable(path) == manager.CHANGED
     return tmp, path
 
 
@@ -53,8 +59,8 @@ def test_baseline_has_no_serena_bootstrap():
     assert "serena-hooks" not in json.dumps(settings["hooks"])
 
 
-def test_enable_without_binaries_preserves_file(manager):
-    tmp, path = fixture_settings()
+def test_enable_without_binaries_preserves_file(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
     try:
         before = path.read_bytes()
         assert manager.enable(path, which=lambda name: None) == manager.MISSING_EXECUTABLE
@@ -63,8 +69,8 @@ def test_enable_without_binaries_preserves_file(manager):
         tmp.cleanup()
 
 
-def test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager):
-    tmp, path = fixture_settings()
+def test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
     try:
         before = settings_at(path)
         expected_run_hooks = run_hook_entries(before)
@@ -91,8 +97,8 @@ def test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(mana
         tmp.cleanup()
 
 
-def test_custom_serena_configuration_is_inconsistent_and_unchanged(manager):
-    tmp, path = fixture_settings()
+def test_custom_serena_configuration_is_inconsistent_and_unchanged(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
     try:
         settings = settings_at(path)
         settings["mcpServers"]["serena"] = {"command": "custom-serena"}
@@ -108,8 +114,8 @@ def test_custom_serena_configuration_is_inconsistent_and_unchanged(manager):
         tmp.cleanup()
 
 
-def test_malformed_hook_structure_is_inconsistent_and_unchanged(manager):
-    tmp, path = fixture_settings()
+def test_malformed_hook_structure_is_inconsistent_and_unchanged(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
     try:
         settings = settings_at(path)
         settings["mcpServers"]["serena"] = EXPECTED_SERVER
@@ -126,8 +132,8 @@ def test_malformed_hook_structure_is_inconsistent_and_unchanged(manager):
     finally:
         tmp.cleanup()
 
-def test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager):
-    tmp, path = fixture_settings()
+def test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager, allow_enabled_profile=False):
+    tmp, path = fixture_settings(manager, allow_enabled_profile)
     try:
         settings = settings_at(path)
         settings["mcpServers"]["serena"] = EXPECTED_SERVER
@@ -144,15 +150,20 @@ def test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager):
     finally:
         tmp.cleanup()
 
-def main():
-    test_baseline_has_no_serena_bootstrap()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--allow-enabled-profile", action="store_true")
+    args = parser.parse_args(argv)
+
+    if not args.allow_enabled_profile:
+        test_baseline_has_no_serena_bootstrap()
     sys.path.insert(0, str(SCRIPTS))
     manager = importlib.import_module("configure_serena")
-    test_enable_without_binaries_preserves_file(manager)
-    test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager)
-    test_custom_serena_configuration_is_inconsistent_and_unchanged(manager)
-    test_malformed_hook_structure_is_inconsistent_and_unchanged(manager)
-    test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager)
+    test_enable_without_binaries_preserves_file(manager, args.allow_enabled_profile)
+    test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager, args.allow_enabled_profile)
+    test_custom_serena_configuration_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
+    test_malformed_hook_structure_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
+    test_hook_entry_missing_hooks_is_inconsistent_and_unchanged(manager, args.allow_enabled_profile)
     print("All Serena profile contract checks passed")
 
 
