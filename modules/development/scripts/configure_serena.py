@@ -96,7 +96,7 @@ def classify(settings):
 
 
 def load_settings(path):
-    with Path(path).open(encoding="utf-8") as source:
+    with Path(path).open(encoding="utf-8-sig") as source:
         return json.load(source)
 
 
@@ -108,6 +108,8 @@ def save_settings(path, settings):
             temporary = Path(out.name)
             json.dump(settings, out, ensure_ascii=False, indent=2)
             out.write("\n")
+        if path.exists():
+            os.chmod(temporary, path.stat().st_mode)
         os.replace(temporary, path)
     except Exception:
         if temporary is not None:
@@ -171,7 +173,7 @@ def main(argv=None):
             result = enable(args.settings)
         else:
             result = disable(args.settings)
-    except (json.JSONDecodeError, OSError) as error:
+    except (ValueError, OSError) as error:
         print(f"Error: {error}")
         return 2
 
