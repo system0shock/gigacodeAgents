@@ -115,6 +115,17 @@ done
 python scripts/test_router.py
 python scripts/test_gates.py
 python scripts/test_module_map.py
+python scripts/test_serena_profile.py
+
+if ! serena_status="$(python scripts/configure_serena.py status)"; then
+  echo "Serena profile is inconsistent; no settings were changed" >&2
+  exit 1
+fi
+case "$serena_status" in
+  disabled) echo "Serena profile disabled; rg / git grep is active" ;;
+  enabled) echo "Serena profile enabled" ;;
+  *) echo "Unexpected Serena profile status: $serena_status" >&2; exit 1 ;;
+esac
 
 launcher="$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse)"
 printf '%s' "$launcher" | grep -q '"permissionDecision": "deny"'
