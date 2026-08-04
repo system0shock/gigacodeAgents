@@ -86,6 +86,11 @@ BUG_INTAKE = {
     "scope_globs": ["src/card/**"], "modules": ["card"],
 }
 CONTRACT = {"scope_globs": ["src/card/**"], "modules": ["card"]}
+CHECKPOINT = {
+    "slug": "card", "approval_stage": "intake", "next_stage": "contract",
+    "unmet": ["approval:intake"],
+    "command": "python .gigacode/hooks/confirm.py intake card",
+}
 
 
 def check_parity(name, stage, slug, doc, confirm):
@@ -285,23 +290,23 @@ def test_router_terminal_precedence():
     temp = tempfile.mkdtemp(prefix="checkpoint-router-state-")
     old_logs, old_state, old_journal = (
         router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH)
+    old_checkpoint_state = getattr(router, "CHECKPOINT_STATE_PATH", None)
     try:
         router.LOGS_DIR = temp
         router.STATE_PATH = os.path.join(temp, "router-state.json")
         router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
+        router.CHECKPOINT_STATE_PATH = os.path.join(temp, "checkpoint-state.json")
         _check_router_terminal_precedence(router)
     finally:
         router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH = (
             old_logs, old_state, old_journal)
+        if old_checkpoint_state is not None:
+            router.CHECKPOINT_STATE_PATH = old_checkpoint_state
         shutil.rmtree(temp, ignore_errors=True)
 
 
 def _check_router_terminal_precedence(router):
-    checkpoint = {
-        "slug": "card", "approval_stage": "intake", "next_stage": "contract",
-        "unmet": ["approval:intake"],
-        "command": "python .gigacode/hooks/confirm.py intake card",
-    }
+    checkpoint = CHECKPOINT
     enabled = {"checkpoint_yield": {"enabled": True}}
     event = {"session_id": "s"}
     terminal = {
@@ -411,8 +416,160 @@ def _check_router_terminal_precedence(router):
           router.SEVERITY)
 
 
+def test_checkpoint_state_and_lifecycle():
+    """Checkpoint latch state is bounded, tolerant, atomic, and session scoped."""
+    router = load_hook("router")
+    temp = tempfile.mkdtemp(prefix="checkpoint-latch-state-")
+    old_logs, old_journal = router.LOGS_DIR, router.JOURNAL_PATH
+    old_checkpoint_state = getattr(router, "CHECKPOINT_STATE_PATH", None)
+    try:
+        router.LOGS_DIR = temp
+        router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
+        router.CHECKPOINT_STATE_PATH = os.path.join(temp, "checkpoint-state.json")
+
+        error = router.arm_checkpoint({"session_id": "one"}, [CHECKPOINT])
+        check("arm_success", error == "" and router.has_checkpoint_latch(
+              {"session_id": "one"}), error)
+        check("other_session_unlatched", not router.has_checkpoint_latch(
+              {"session_id": "two"}))
+
+        prior, error = router.release_checkpoint({"session_id": "one"})
+        check("prompt_release", prior and error == ""
+              and not router.has_checkpoint_latch({"session_id": "one"}),
+              (prior, error))
+
+        write(temp, "checkpoint-state.json", "{malformed")
+        check("malformed_state_is_empty", router.load_checkpoint_state() == {
+            "version": 1, "sessions": {}}, router.load_checkpoint_state())
+
+        sessions = {}
+        for index in range(51):
+            sessions["session-%02d" % index] = {
+                "status": "yielded", "created_at": "now",
+                "checkpoints": [CHECKPOINT],
+            }
+        state = router._sanitize_checkpoint_state({
+            "version": 1, "sessions": sessions})
+        check("checkpoint_sessions_bounded",
+              len(state["sessions"]) == 50
+              and "session-00" not in state["sessions"], state)
+
+        overlong = {
+            "slug": "s" * 600, "approval_stage": "a" * 600,
+            "next_stage": "n" * 600, "unmet": ["u" * 600] * 12,
+            "command": "c" * 600,
+        }
+        state = router._sanitize_checkpoint_state({
+            "version": 1, "sessions": {
+                "x" * 200: {"status": "yielded", "created_at": "t" * 600,
+                            "checkpoints": [overlong] * 12},
+            }})
+        session_id, yielded = next(iter(state["sessions"].items()))
+        item = yielded["checkpoints"][0]
+        check("checkpoint_strings_truncated",
+              len(session_id) == 150 and len(yielded["created_at"]) == 500
+              and all(len(item[key]) == 500 for key in (
+                  "slug", "approval_stage", "next_stage", "command")), state)
+        check("checkpoint_arrays_truncated",
+              len(yielded["checkpoints"]) == 8
+              and len(item["unmet"]) == 8
+              and all(len(value) == 500 for value in item["unmet"]), state)
+
+        enabled = {"checkpoint_yield": {"enabled": True}}
+        terminal = {
+            "gate": "gate_checkpoint_yield", "error": "",
+            "safety_critical": True,
+            "result": {"decision": "allow", "terminal_yield": True,
+                       "flow_status": "waiting_for_human",
+                       "checkpoints": [CHECKPOINT]},
+        }
+        original_save = router.save_checkpoint_state
+        router.save_checkpoint_state = lambda _state: "disk unavailable"
+        try:
+            final = router.resolve_terminal(
+                "Stop", {"decision": "allow"}, [terminal], enabled,
+                {"session_id": "write-failure"})
+        finally:
+            router.save_checkpoint_state = original_save
+        check("latch_write_failure_allows_with_diagnostic",
+              final["decision"] == "allow"
+              and final["diagnostics"][-1] == {
+                  "gate": "checkpoint_state", "decision": "allow",
+                  "reason": "checkpoint latch persistence failed: disk unavailable",
+              }, final)
+    finally:
+        router.LOGS_DIR, router.JOURNAL_PATH = old_logs, old_journal
+        if old_checkpoint_state is not None:
+            router.CHECKPOINT_STATE_PATH = old_checkpoint_state
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def test_checkpoint_effect_boundary():
+    """A session latch blocks configured mutators until the next human prompt."""
+    router = load_hook("router")
+    temp = tempfile.mkdtemp(prefix="checkpoint-latch-effect-")
+    old_logs, old_journal = router.LOGS_DIR, router.JOURNAL_PATH
+    old_checkpoint_state = getattr(router, "CHECKPOINT_STATE_PATH", None)
+    try:
+        router.LOGS_DIR = temp
+        router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
+        router.CHECKPOINT_STATE_PATH = os.path.join(temp, "checkpoint-state.json")
+        cfg = {"checkpoint_yield": {"enabled": True}, "routes": [
+            {"event": "PreToolUse", "tool_pattern": "^(Bash|Shell)$",
+             "effect": "mutating", "gates": []},
+            {"event": "PreToolUse", "tool_pattern": "^WriteFile$",
+             "effect": "mutating", "gates": []},
+            {"event": "PreToolUse", "tool_pattern": "^future_patch_tool$",
+             "effect": "mutating", "gates": []},
+            {"event": "PreToolUse", "tool_pattern": "^ReadFile$", "gates": []},
+        ]}
+        check("bash_is_mutating", router.is_mutating_event(
+              cfg, "PreToolUse", "Bash", {"tool_name": "Bash"}))
+        check("read_is_not_mutating", not router.is_mutating_event(
+              cfg, "PreToolUse", "ReadFile", {"tool_name": "ReadFile"}))
+
+        check("effect_arm_success", router.arm_checkpoint(
+              {"session_id": "one"}, [CHECKPOINT]) == "")
+        for name in ("Bash", "WriteFile", "future_patch_tool"):
+            final = router.decide(
+                {"session_id": "one", "tool_name": name},
+                "PreToolUse", name, cfg)
+            check("latched_mutator_blocks::" + name,
+                  final["decision"] == "block"
+                  and final.get("flow_status") == "waiting_for_human", final)
+
+        final = router.decide(
+            {"session_id": "one", "tool_name": "ReadFile"},
+            "PreToolUse", "ReadFile", cfg)
+        check("latched_read_allows", final["decision"] == "allow", final)
+        final = router.decide(
+            {"session_id": "two", "tool_name": "WriteFile"},
+            "PreToolUse", "WriteFile", cfg)
+        check("other_session_mutator_routes_normally",
+              final["decision"] == "allow", final)
+
+        final = router.decide(
+            {"session_id": "one"}, "UserPromptSubmit", "", cfg)
+        context = final.get("additionalContext", "")
+        check("prompt_releases_with_bounded_context",
+              final["decision"] == "allow"
+              and "Previous turn yielded" in context
+              and CHECKPOINT["command"] in context
+              and len(context) <= 900
+              and not router.has_checkpoint_latch({"session_id": "one"}), final)
+        check("prompt_release_creates_no_approval",
+              not os.path.exists(os.path.join(temp, ".gigacode", "approvals")))
+    finally:
+        router.LOGS_DIR, router.JOURNAL_PATH = old_logs, old_journal
+        if old_checkpoint_state is not None:
+            router.CHECKPOINT_STATE_PATH = old_checkpoint_state
+        shutil.rmtree(temp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_readiness_and_confirm_parity()
     test_checkpoint_classifier()
     test_router_terminal_precedence()
+    test_checkpoint_state_and_lifecycle()
+    test_checkpoint_effect_boundary()
     print("PASS %d checks" % PASSED)

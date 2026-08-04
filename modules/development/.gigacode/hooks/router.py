@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 
 HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +22,11 @@ GATES_DIR = os.path.join(HOOKS_DIR, "gates")
 LOGS_DIR = os.path.normpath(os.path.join(HOOKS_DIR, "..", "logs"))
 JOURNAL_PATH = os.path.join(LOGS_DIR, "decisions.jsonl")
 STATE_PATH = os.path.join(LOGS_DIR, "router-state.json")
+CHECKPOINT_STATE_PATH = os.path.join(LOGS_DIR, "checkpoint-state.json")
+
+CHECKPOINT_SESSION_LIMIT = 50
+CHECKPOINT_ITEM_LIMIT = 8
+CHECKPOINT_STRING_LIMIT = 500
 
 ESCAPE_HATCH = (
     'If the hooks themselves are broken, set "disableAllHooks": true in '
@@ -165,6 +171,126 @@ def save_state(state):
         pass
 
 
+def _bounded_text(value, limit=CHECKPOINT_STRING_LIMIT):
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _sanitize_checkpoint(item):
+    if not isinstance(item, dict):
+        return None
+    slug = _bounded_text(item.get("slug"))
+    approval_stage = _bounded_text(item.get("approval_stage"))
+    next_stage = _bounded_text(item.get("next_stage"))
+    command = _bounded_text(item.get("command"))
+    raw_unmet = item.get("unmet")
+    if not (slug and approval_stage and next_stage and command
+            and isinstance(raw_unmet, list)):
+        return None
+    unmet = [_bounded_text(value) for value in raw_unmet
+             if isinstance(value, str)][:CHECKPOINT_ITEM_LIMIT]
+    if not unmet:
+        return None
+    return {"slug": slug, "approval_stage": approval_stage,
+            "next_stage": next_stage, "unmet": unmet,
+            "command": command}
+
+
+def _sanitize_checkpoint_state(state):
+    sessions = state.get("sessions") if isinstance(state, dict) else None
+    if not isinstance(sessions, dict):
+        return {"version": 1, "sessions": {}}
+    clean = {}
+    for session_id, value in list(sessions.items())[-CHECKPOINT_SESSION_LIMIT:]:
+        if not (isinstance(session_id, str) and isinstance(value, dict)
+                and value.get("status") == "yielded"):
+            continue
+        checkpoints = [_sanitize_checkpoint(item)
+                       for item in (value.get("checkpoints") or [])
+                       if isinstance(item, dict)]
+        checkpoints = [item for item in checkpoints
+                       if item is not None][:CHECKPOINT_ITEM_LIMIT]
+        if not checkpoints:
+            continue
+        clean[session_id[:150]] = {
+            "status": "yielded",
+            "created_at": _bounded_text(value.get("created_at")),
+            "checkpoints": checkpoints,
+        }
+    return {"version": 1, "sessions": clean}
+
+
+def load_checkpoint_state():
+    empty = {"version": 1, "sessions": {}}
+    try:
+        with open(CHECKPOINT_STATE_PATH, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except FileNotFoundError:
+        return empty
+    except (OSError, json.JSONDecodeError) as exc:
+        journal({"kind": "checkpoint_state_invalid", "error": str(exc)[:500]})
+        return empty
+    if not isinstance(raw, dict) or raw.get("version") != 1:
+        journal({"kind": "checkpoint_state_invalid",
+                 "error": "expected version=1 object"})
+        return empty
+    return _sanitize_checkpoint_state(raw)
+
+
+def save_checkpoint_state(state):
+    temp_path = ""
+    try:
+        state_dir = os.path.dirname(CHECKPOINT_STATE_PATH)
+        os.makedirs(state_dir, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            prefix="checkpoint-state-", suffix=".tmp", dir=state_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(_sanitize_checkpoint_state(state), handle,
+                      ensure_ascii=False)
+        os.replace(temp_path, CHECKPOINT_STATE_PATH)
+        return ""
+    except OSError as exc:
+        try:
+            if temp_path:
+                os.remove(temp_path)
+        except OSError:
+            pass
+        return str(exc)[:CHECKPOINT_STRING_LIMIT]
+
+
+def _checkpoint_session(event):
+    return str(event.get("session_id", "default"))[:150]
+
+
+def has_checkpoint_latch(event):
+    state = load_checkpoint_state()
+    return _checkpoint_session(event) in state["sessions"]
+
+
+def arm_checkpoint(event, checkpoints):
+    state = load_checkpoint_state()
+    state["sessions"][_checkpoint_session(event)] = {
+        "status": "yielded",
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "checkpoints": checkpoints,
+    }
+    return save_checkpoint_state(state)
+
+
+def release_checkpoint(event):
+    state = load_checkpoint_state()
+    prior = state["sessions"].pop(_checkpoint_session(event), None)
+    if prior is None:
+        return None, ""
+    error = save_checkpoint_state(state)
+    if error:
+        try:
+            os.remove(CHECKPOINT_STATE_PATH)
+        except OSError:
+            pass
+        journal({"kind": "checkpoint_release_failed", "error": error})
+    return prior, error
+
+
 def run_gate(name, event, safety_critical):
     try:
         path = os.path.join(GATES_DIR, name + ".py")
@@ -264,6 +390,12 @@ def resolve_terminal(event_name, final, records, config, event):
                     item["command"] for item in checkpoints)}
     if diagnostics:
         resolved["diagnostics"] = diagnostics
+    latch_error = arm_checkpoint(event, checkpoints)
+    if latch_error:
+        resolved.setdefault("diagnostics", []).append({
+            "gate": "checkpoint_state", "decision": "allow",
+            "reason": "checkpoint latch persistence failed: " + latch_error})
+        journal({"kind": "checkpoint_latch_write_failed", "error": latch_error})
     journal({"kind": "checkpoint_yield", "session": str(
         event.get("session_id", "default")), "checkpoints": checkpoints,
         "diagnostics": diagnostics})
@@ -319,10 +451,8 @@ def event_arg(argv):
     return ""
 
 
-def decide(event, event_name, tool_name, config):
-    """Core routing logic. Returns the final decision dict."""
-    results = []
-    records = []
+def matching_routes(config, event_name, tool_name, event):
+    matched = []
     for route in config.get("routes", []):
         if route.get("event") != event_name:
             continue
@@ -331,10 +461,6 @@ def decide(event, event_name, tool_name, config):
             continue
         agent_pattern = route.get("agent_pattern")
         if agent_pattern:
-            # Missing/non-string agent field resolves to "" which won't match a
-            # non-empty pattern, so the route is SKIPPED. agent_pattern scopes a
-            # gate to named agents; routes that must fire for all agents
-            # (including unknown ones) must omit it rather than use ".*".
             agent = ""
             for key in ("agent_type", "subagent_type", "agent_name"):
                 value = event.get(key)
@@ -343,6 +469,43 @@ def decide(event, event_name, tool_name, config):
                     break
             if not re.search(agent_pattern, agent):
                 continue
+        matched.append(route)
+    return matched
+
+
+def is_mutating_event(config, event_name, tool_name, event):
+    return any(route.get("effect") == "mutating"
+               for route in matching_routes(
+                   config, event_name, tool_name, event))
+
+
+def decide(event, event_name, tool_name, config):
+    """Core routing logic. Returns the final decision dict."""
+    results = []
+    records = []
+    if checkpoint_enabled(config) and event_name == "UserPromptSubmit":
+        prior, release_error = release_checkpoint(event)
+        if prior:
+            commands = [item.get("command", "")
+                        for item in prior.get("checkpoints", [])
+                        if item.get("command")]
+            results.append({"decision": "allow", "additionalContext":
+                "Previous turn yielded at a human checkpoint; approval is "
+                "re-evaluated from durable markers. "
+                + "; ".join(commands)[:800]})
+        if release_error:
+            journal({"kind": "checkpoint_release_failed",
+                     "error": release_error})
+
+    if (checkpoint_enabled(config) and event_name == "PreToolUse"
+            and has_checkpoint_latch(event)
+            and is_mutating_event(config, event_name, tool_name, event)):
+        final = {"decision": "block", "flow_status": "waiting_for_human",
+                 "reason": "Human checkpoint is quiescent; wait for a new human prompt."}
+        journal({"kind": "checkpoint_mutation_block", "tool": tool_name})
+        return final
+
+    for route in matching_routes(config, event_name, tool_name, event):
         for gate_name in route.get("gates", []):
             result, error = run_gate(gate_name, event, route.get("safety_critical", False))
             records.append({"gate": gate_name, "result": result, "error": error,
