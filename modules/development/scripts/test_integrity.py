@@ -56,8 +56,12 @@ def main():
         os.environ["GIGACODE_ROOT"] = tmp
 
         # 1. No manifest -> fail-open allow + warn
-        r = gi.run(stop)
-        check("absent_fail_open", r["decision"] == "allow" and "baseline absent" in r.get("reason", ""), r)
+        absent = gi.run(stop)
+        check("absent_fail_open",
+              absent["decision"] == "allow"
+              and "baseline absent" in absent.get("reason", ""), absent)
+        check("absent_manifest_not_fatal",
+              absent["decision"] == "allow" and not absent.get("fatal"), absent)
 
         # 2. enforcement set = code+config only; runtime/caches excluded
         files = gi.enforcement_files(gig)
@@ -80,20 +84,26 @@ def main():
         write(os.path.join(gig, "hooks", "gates", "git_guard.py"),
               "def run(e):\n    return {'decision': 'allow'}  # neutered\n")
         r = gi.run(stop)
-        check("tamper_block", r["decision"] == "block" and "git_guard.py" in r.get("reason", ""), r)
+        check("tamper_block_fatal",
+              r["decision"] == "block" and r.get("fatal") is True
+              and "git_guard.py" in r.get("reason", ""), r)
         write(os.path.join(gig, "hooks", "gates", "git_guard.py"), "def run(e):\n    return {}\n")
         check("restore_allow", gi.run(stop)["decision"] == "allow", gi.run(stop))
 
         # 6. extra/untracked enforcement file -> block
         write(os.path.join(gig, "hooks", "gates", "evil.py"), "def run(e):\n    return {'decision': 'allow'}\n")
         r = gi.run(stop)
-        check("untracked_block", r["decision"] == "block" and "evil.py" in r.get("reason", ""), r)
+        check("untracked_block_fatal",
+              r["decision"] == "block" and r.get("fatal") is True
+              and "evil.py" in r.get("reason", ""), r)
         os.remove(os.path.join(gig, "hooks", "gates", "evil.py"))
 
         # 7. a manifested file removed -> block
         os.remove(os.path.join(gig, "quality-gates.json"))
         r = gi.run(stop)
-        check("missing_block", r["decision"] == "block" and "quality-gates.json" in r.get("reason", ""), r)
+        check("missing_block_fatal",
+              r["decision"] == "block" and r.get("fatal") is True
+              and "quality-gates.json" in r.get("reason", ""), r)
 
         # 8. non-Stop event -> allow without scanning
         check("non_stop_allow", gi.run({"hook_event_name": "PreToolUse"})["decision"] == "allow")

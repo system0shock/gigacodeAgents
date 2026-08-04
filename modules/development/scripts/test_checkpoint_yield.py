@@ -279,7 +279,136 @@ def test_checkpoint_classifier():
             check("unknown_predicate_propagates", True)
 
 
+def test_router_terminal_precedence():
+    """Fatal results outrank terminal yields, which outrank normal aggregates."""
+    router = load_hook("router")
+    checkpoint = {
+        "slug": "card", "approval_stage": "intake", "next_stage": "contract",
+        "unmet": ["approval:intake"],
+        "command": "python .gigacode/hooks/confirm.py intake card",
+    }
+    enabled = {"checkpoint_yield": {"enabled": True}}
+    event = {"session_id": "s"}
+    terminal = {
+        "gate": "gate_checkpoint_yield", "error": "", "safety_critical": True,
+        "result": {
+            "decision": "allow", "terminal_yield": True,
+            "flow_status": "waiting_for_human", "checkpoints": [checkpoint],
+        },
+    }
+    normal_block = {
+        "gate": "gate_stage_order", "error": "", "safety_critical": False,
+        "result": {"decision": "block", "reason": "dirty code"},
+    }
+    fatal_block = {
+        "gate": "gate_integrity", "error": "tampered", "safety_critical": True,
+        "result": {
+            "decision": "block", "fatal": True,
+            "reason": "integrity violation",
+        },
+    }
+
+    safety_failure, _ = router.run_gate(
+        "fixture_gate_that_does_not_exist", event, True)
+    check("safety_gate_failure_is_fatal",
+          safety_failure["decision"] == "block"
+          and safety_failure.get("fatal") is True, safety_failure)
+
+    final = router.resolve_terminal(
+        "Stop", {"decision": "block", "reason": "dirty code"},
+        [terminal, normal_block], enabled, event)
+    check("terminal_overrides_normal_block",
+          final["decision"] == "allow"
+          and final["flow_status"] == "waiting_for_human"
+          and final["diagnostics"] == [{
+              "gate": "gate_stage_order", "decision": "block",
+              "reason": "dirty code",
+          }], final)
+
+    final = router.resolve_terminal(
+        "Stop", {"decision": "block"}, [terminal, fatal_block], enabled, event)
+    check("fatal_overrides_terminal", final["decision"] == "block", final)
+
+    ask = {
+        "gate": "gate_scope_guard", "error": "", "safety_critical": False,
+        "result": {"decision": "ask", "reason": "confirm scope"},
+    }
+    final = router.resolve_terminal(
+        "Stop", {"decision": "ask"}, [terminal, ask], enabled, event)
+    check("terminal_overrides_ask_with_diagnostic",
+          final["decision"] == "allow"
+          and final["diagnostics"] == [{
+              "gate": "gate_scope_guard", "decision": "ask",
+              "reason": "confirm scope",
+          }], final)
+
+    original = {"decision": "block", "reason": "original"}
+    check("no_terminal_preserves_aggregate_object",
+          router.resolve_terminal("Stop", original, [normal_block], enabled, event)
+          is original)
+    check("disabled_preserves_aggregate_object",
+          router.resolve_terminal(
+              "Stop", original, [terminal, normal_block],
+              {"checkpoint_yield": {"enabled": False}}, event)
+          is original)
+
+    duplicate = {
+        "gate": "gate_stage_order", "error": "repeat", "safety_critical": True,
+        "result": {"decision": "block", "reason": "dirty code"},
+    }
+    final = router.resolve_terminal(
+        "Stop", {"decision": "block"},
+        [terminal, normal_block, duplicate], enabled, event)
+    check("diagnostics_deduplicate_gate_decision_reason",
+          final["diagnostics"] == [{
+              "gate": "gate_stage_order", "decision": "block",
+              "reason": "dirty code",
+          }], final)
+
+    final = router.resolve_terminal(
+        "PreToolUse", {"decision": "allow"}, [terminal], enabled, event)
+    check("terminal_non_stop_is_fatal",
+          final["decision"] == "block" and final.get("fatal") is True, final)
+
+    malformed = {
+        **terminal,
+        "result": {
+            **terminal["result"],
+            "checkpoints": [{"slug": "card"}],
+        },
+    }
+    final = router.resolve_terminal(
+        "Stop", {"decision": "allow"}, [malformed], enabled, event)
+    check("malformed_checkpoint_is_fatal",
+          final["decision"] == "block" and final.get("fatal") is True, final)
+
+    temp = tempfile.mkdtemp(prefix="checkpoint-router-state-")
+    old_logs, old_state, old_journal = (
+        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH)
+    try:
+        router.LOGS_DIR = temp
+        router.STATE_PATH = os.path.join(temp, "router-state.json")
+        router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
+        router.save_state({"stop:s": 1})
+        final = router.resolve_terminal(
+            "Stop", {"decision": "block"}, [terminal, normal_block],
+            enabled, event)
+        router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
+        router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
+        check("terminal_clears_stop_budget",
+              "stop:s" not in router.load_state(), router.load_state())
+    finally:
+        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH = (
+            old_logs, old_state, old_journal)
+        shutil.rmtree(temp, ignore_errors=True)
+
+    check("severity_unchanged",
+          router.SEVERITY == {"allow": 0, "ask": 1, "block": 2},
+          router.SEVERITY)
+
+
 if __name__ == "__main__":
     test_readiness_and_confirm_parity()
     test_checkpoint_classifier()
+    test_router_terminal_precedence()
     print("PASS %d checks" % PASSED)

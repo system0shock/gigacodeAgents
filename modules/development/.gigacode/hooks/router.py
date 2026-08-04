@@ -177,7 +177,8 @@ def run_gate(name, event, safety_critical):
         return result, ""
     except Exception as exc:  # crash isolation: a broken gate must not kill routing
         if safety_critical:
-            return {"decision": "block", "reason": f"Safety gate '{name}' failed: {exc}. {ESCAPE_HATCH}"}, str(exc)
+            return {"decision": "block", "fatal": True,
+                    "reason": f"Safety gate '{name}' failed: {exc}. {ESCAPE_HATCH}"}, str(exc)
         return {"decision": "allow"}, str(exc)
 
 
@@ -197,6 +198,76 @@ def aggregate(results):
     if contexts:
         final["additionalContext"] = "\n".join(contexts)
     return final
+
+
+def checkpoint_enabled(config):
+    value = config.get("checkpoint_yield")
+    return isinstance(value, dict) and value.get("enabled") is True
+
+
+def _valid_checkpoint(item):
+    return (isinstance(item, dict)
+            and isinstance(item.get("slug"), str) and bool(item["slug"])
+            and isinstance(item.get("approval_stage"), str)
+            and isinstance(item.get("next_stage"), str)
+            and isinstance(item.get("unmet"), list)
+            and all(isinstance(x, str) for x in item["unmet"])
+            and isinstance(item.get("command"), str))
+
+
+def resolve_terminal(event_name, final, records, config, event):
+    if not checkpoint_enabled(config):
+        return final
+    terminal_results = [r["result"] for r in records
+                        if r["result"].get("terminal_yield") is True]
+    fatal_records = [r for r in records
+                     if r["result"].get("fatal") is True]
+    if terminal_results and event_name != "Stop":
+        return {"decision": "block", "fatal": True,
+                "reason": "terminal_yield is legal only on Stop"}
+    if fatal_records:
+        return final
+    if not terminal_results:
+        return final
+
+    checkpoints = []
+    for result in terminal_results:
+        if (result.get("decision") != "allow"
+                or result.get("flow_status") != "waiting_for_human"):
+            return {"decision": "block", "fatal": True,
+                    "reason": "invalid terminal decision or flow_status"}
+        batch = result.get("checkpoints")
+        if not isinstance(batch, list) or not batch or not all(
+                _valid_checkpoint(item) for item in batch):
+            return {"decision": "block", "fatal": True,
+                    "reason": "invalid terminal checkpoint payload"}
+        checkpoints.extend(batch)
+
+    seen = set()
+    diagnostics = []
+    for record in records:
+        result = record["result"]
+        if result.get("decision") == "allow":
+            continue
+        key = (record["gate"], result.get("decision"), result.get("reason", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        diagnostics.append({"gate": key[0], "decision": key[1], "reason": key[2]})
+
+    checkpoints.sort(key=lambda item: (item["slug"], item["approval_stage"],
+                                       item["next_stage"]))
+    resolved = {"decision": "allow", "terminal_yield": True,
+                "flow_status": "waiting_for_human",
+                "checkpoints": checkpoints,
+                "systemMessage": "WAITING FOR HUMAN: " + "; ".join(
+                    item["command"] for item in checkpoints)}
+    if diagnostics:
+        resolved["diagnostics"] = diagnostics
+    journal({"kind": "checkpoint_yield", "session": str(
+        event.get("session_id", "default")), "checkpoints": checkpoints,
+        "diagnostics": diagnostics})
+    return resolved
 
 
 def apply_stop_budget(event_name, final, config, event):
@@ -251,6 +322,7 @@ def event_arg(argv):
 def decide(event, event_name, tool_name, config):
     """Core routing logic. Returns the final decision dict."""
     results = []
+    records = []
     for route in config.get("routes", []):
         if route.get("event") != event_name:
             continue
@@ -273,6 +345,9 @@ def decide(event, event_name, tool_name, config):
                 continue
         for gate_name in route.get("gates", []):
             result, error = run_gate(gate_name, event, route.get("safety_critical", False))
+            records.append({"gate": gate_name, "result": result, "error": error,
+                            "safety_critical": bool(
+                                route.get("safety_critical", False))})
             journal({"kind": "gate", "event": event_name, "tool": tool_name,
                      "gate": gate_name, "decision": result["decision"],
                      "reason": result.get("reason", ""), "error": error})
@@ -288,6 +363,7 @@ def decide(event, event_name, tool_name, config):
                 save_state(state)
             results.append(result)
     final = aggregate(results)
+    final = resolve_terminal(event_name, final, records, config, event)
     final = apply_stop_budget(event_name, final, config, event)
     journal({"kind": "final", "event": event_name, "tool": tool_name,
              "decision": final["decision"]})
