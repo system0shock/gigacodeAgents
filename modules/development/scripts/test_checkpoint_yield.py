@@ -282,6 +282,21 @@ def test_checkpoint_classifier():
 def test_router_terminal_precedence():
     """Fatal results outrank terminal yields, which outrank normal aggregates."""
     router = load_hook("router")
+    temp = tempfile.mkdtemp(prefix="checkpoint-router-state-")
+    old_logs, old_state, old_journal = (
+        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH)
+    try:
+        router.LOGS_DIR = temp
+        router.STATE_PATH = os.path.join(temp, "router-state.json")
+        router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
+        _check_router_terminal_precedence(router)
+    finally:
+        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH = (
+            old_logs, old_state, old_journal)
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def _check_router_terminal_precedence(router):
     checkpoint = {
         "slug": "card", "approval_stage": "intake", "next_stage": "contract",
         "unmet": ["approval:intake"],
@@ -382,25 +397,14 @@ def test_router_terminal_precedence():
     check("malformed_checkpoint_is_fatal",
           final["decision"] == "block" and final.get("fatal") is True, final)
 
-    temp = tempfile.mkdtemp(prefix="checkpoint-router-state-")
-    old_logs, old_state, old_journal = (
-        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH)
-    try:
-        router.LOGS_DIR = temp
-        router.STATE_PATH = os.path.join(temp, "router-state.json")
-        router.JOURNAL_PATH = os.path.join(temp, "decisions.jsonl")
-        router.save_state({"stop:s": 1})
-        final = router.resolve_terminal(
-            "Stop", {"decision": "block"}, [terminal, normal_block],
-            enabled, event)
-        router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
-        router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
-        check("terminal_clears_stop_budget",
-              "stop:s" not in router.load_state(), router.load_state())
-    finally:
-        router.LOGS_DIR, router.STATE_PATH, router.JOURNAL_PATH = (
-            old_logs, old_state, old_journal)
-        shutil.rmtree(temp, ignore_errors=True)
+    router.save_state({"stop:s": 1})
+    final = router.resolve_terminal(
+        "Stop", {"decision": "block"}, [terminal, normal_block],
+        enabled, event)
+    router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
+    router.apply_stop_budget("Stop", final, {"stop_block_budget": 2}, event)
+    check("terminal_clears_stop_budget",
+          "stop:s" not in router.load_state(), router.load_state())
 
     check("severity_unchanged",
           router.SEVERITY == {"allow": 0, "ask": 1, "block": 2},
