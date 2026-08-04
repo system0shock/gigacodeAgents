@@ -39,19 +39,29 @@ def expected_wrappers():
     }
 
 
-def iter_wrappers(settings):
+def valid_settings_shape(settings):
+    if not isinstance(settings, dict):
+        return False
+    servers = settings.get("mcpServers", {})
     hooks = settings.get("hooks", {})
-    if not isinstance(hooks, dict):
-        return
-    for event, entries in hooks.items():
+    if not isinstance(servers, dict) or not isinstance(hooks, dict):
+        return False
+    for entries in hooks.values():
         if not isinstance(entries, list):
-            continue
+            return False
         for entry in entries:
-            if not isinstance(entry, dict):
-                continue
+            if not isinstance(entry, dict) or not isinstance(entry.get("hooks", []), list):
+                return False
+            if any(not isinstance(wrapper, dict) for wrapper in entry["hooks"]):
+                return False
+    return True
+
+
+def iter_wrappers(settings):
+    for event, entries in settings.get("hooks", {}).items():
+        for entry in entries:
             for wrapper in entry.get("hooks", []):
-                if isinstance(wrapper, dict):
-                    yield event, entry, wrapper
+                yield event, entry, wrapper
 
 
 def serena_hook_records(settings):
@@ -65,6 +75,8 @@ def serena_hook_records(settings):
 
 def classify(settings):
     """Return the Serena profile state without changing *settings*."""
+    if not valid_settings_shape(settings):
+        return INCONSISTENT
     servers = settings.get("mcpServers", {})
     server_present = isinstance(servers, dict) and "serena" in servers
     records = serena_hook_records(settings)
