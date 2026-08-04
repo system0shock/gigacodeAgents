@@ -63,6 +63,7 @@ PROPOSAL = (
 
 CHECKPOINT_GATE = r'''#!/usr/bin/env python3
 """Temporary spike-only classifier for a human-owned checkpoint."""
+import json
 import os
 import sys
 
@@ -70,8 +71,59 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _stage
 
 
+def latch_path(event):
+    session = str(event.get("session_id", "default"))
+    safe_session = "".join(
+        char if char.isalnum() or char in "-_" else "_" for char in session
+    )[:80]
+    return os.path.join(
+        _stage._lib.root(),
+        ".gigacode",
+        "checkpoint-latches",
+        safe_session + ".json",
+    )
+
+
+def read_latch(event):
+    try:
+        with open(latch_path(event), "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def write_latch(event, value):
+    path = latch_path(event)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(value, handle)
+
+
+def clear_latch(event):
+    try:
+        os.remove(latch_path(event))
+    except OSError:
+        pass
+
+
 def run(event):
-    if event.get("hook_event_name") != "Stop":
+    event_name = event.get("hook_event_name")
+    if event_name == "UserPromptSubmit":
+        clear_latch(event)
+        return {"decision": "allow"}
+    if event_name == "PreToolUse":
+        checkpoint = read_latch(event)
+        if not checkpoint:
+            return {"decision": "allow"}
+        checkpoint.update(
+            decision="block",
+            reason=(
+                "Human checkpoint is waiting; end the turn before "
+                "making further changes."
+            ),
+        )
+        return checkpoint
+    if event_name != "Stop":
         return {"decision": "allow"}
     try:
         doc = _stage.load_doc()
@@ -95,13 +147,14 @@ def run(event):
                 if not ok and pred.get("type") == "approval"
             ]
             if not agent_unmet and human_unmet:
-                return {
-                    "decision": "allow",
-                    "terminal_yield": True,
+                result = {
                     "flow_status": "waiting_for_human",
                     "slug": slug,
                     "checkpoint": human_unmet,
                 }
+                write_latch(event, result)
+                result.update(decision="allow", terminal_yield=True)
+                return result
     except (OSError, ValueError, StopIteration):
         pass
     return {"decision": "allow"}
@@ -112,6 +165,17 @@ ROUTER_AGGREGATION_NEEDLE = '''    final = aggregate(results)
 '''
 
 ROUTER_AGGREGATION_OVERLAY = '''    final = aggregate(results)
+    checkpoint = next(
+        (
+            result
+            for result in results
+            if result.get("flow_status") == "waiting_for_human"
+        ),
+        None,
+    )
+    if checkpoint:
+        for key in ("flow_status", "slug", "checkpoint"):
+            final[key] = checkpoint[key]
     if event_name == "Stop":
         terminal = next(
             (result for result in results if result.get("terminal_yield")), None
@@ -204,6 +268,15 @@ def install_experimental_overlay(hooks_root):
         config = json.load(handle)
     stop_route = next(route for route in config["routes"] if route["event"] == "Stop")
     stop_route["gates"].append("gate_checkpoint_yield")
+    write_route = next(
+        route
+        for route in config["routes"]
+        if route["event"] == "PreToolUse"
+    )
+    write_route["gates"].append("gate_checkpoint_yield")
+    config["routes"].append(
+        {"event": "UserPromptSubmit", "gates": ["gate_checkpoint_yield"]}
+    )
     with open(config_path, "w", encoding="utf-8") as handle:
         json.dump(config, handle)
 
@@ -256,6 +329,24 @@ def main():
                 "file_path": "docs/development/%s/contract.json" % SLUG
             },
         }
+        intake_mutation_payload = {
+            "session_id": "checkpoint-yield-spike",
+            "tool_name": "WriteFile",
+            "tool_input": {
+                "file_path": "openspec/changes/%s/proposal.md" % SLUG
+            },
+        }
+        human_prompt_payload = {
+            "session_id": "checkpoint-yield-spike",
+            "prompt": "Please revise the intake before I approve it.",
+        }
+        read_payload = {
+            "session_id": "checkpoint-yield-spike",
+            "tool_name": "ReadFile",
+            "tool_input": {
+                "file_path": "openspec/changes/%s/proposal.md" % SLUG
+            },
+        }
         baseline_stop = run_router(router, "Stop", stop_payload, fixture)
         contract_before = run_router(
             router, "PreToolUse", contract_payload, fixture
@@ -287,6 +378,12 @@ def main():
         contract_still_blocked = run_router(
             router, "PreToolUse", contract_payload, fixture
         )
+        intake_mutation_at_checkpoint = run_router(
+            router, "PreToolUse", intake_mutation_payload, fixture
+        )
+        read_at_checkpoint = run_router(
+            router, "PreToolUse", read_payload, fixture
+        )
 
         for label, result in (
             ("experimental_first", experimental_first),
@@ -310,6 +407,41 @@ def main():
             "contract_still_blocked_before_approval",
             contract_still_blocked.get("decision") == "block",
             contract_still_blocked,
+        )
+        check(
+            "intake_mutation_at_checkpoint=block",
+            intake_mutation_at_checkpoint.get("decision") == "block",
+            intake_mutation_at_checkpoint,
+        )
+        check(
+            "intake_mutation_reports_waiting_for_human",
+            intake_mutation_at_checkpoint.get("flow_status")
+            == "waiting_for_human",
+            intake_mutation_at_checkpoint,
+        )
+        check(
+            "read_at_checkpoint=allow",
+            read_at_checkpoint.get("decision") == "allow",
+            read_at_checkpoint,
+        )
+        run_router(
+            router, "UserPromptSubmit", human_prompt_payload, fixture
+        )
+        intake_mutation_after_human_prompt = run_router(
+            router, "PreToolUse", intake_mutation_payload, fixture
+        )
+        contract_after_human_prompt = run_router(
+            router, "PreToolUse", contract_payload, fixture
+        )
+        check(
+            "human_prompt_releases_quiescent_lock",
+            intake_mutation_after_human_prompt.get("decision") == "allow",
+            intake_mutation_after_human_prompt,
+        )
+        check(
+            "human_prompt_does_not_approve_contract",
+            contract_after_human_prompt.get("decision") == "block",
+            contract_after_human_prompt,
         )
 
         confirm_intake(hooks_root, fixture)
@@ -351,6 +483,10 @@ def main():
                     "experimental_stop": experimental_first["decision"],
                     "contract_before_approval": contract_still_blocked["decision"],
                     "contract_after_approval": contract_after["decision"],
+                    "mutation_at_checkpoint":
+                        intake_mutation_at_checkpoint["decision"],
+                    "mutation_after_human_prompt":
+                        intake_mutation_after_human_prompt["decision"],
                     "incomplete_intake_stop": incomplete_stop["decision"],
                 },
                 sort_keys=True,
