@@ -41,7 +41,7 @@ def write_approval(stage, slug, via="cli"):
     Confirming intake for a bug Tier 0/1 slug also generates contract.json
     from the intake scope and stamps approval:contract — the two stops
     collapse into one human action (spec §3.5). The collapse VALIDATION
-    (_bug_scope, may raise ValueError on empty scope_globs/modules) runs
+    (_stage.bug_collapse_scope, may raise ValueError on empty scope_globs/modules) runs
     BEFORE the intake marker is written, so a failed collapse leaves no
     half-approved state (no intake marker either)."""
     if not stage.isidentifier() and not stage.replace("-", "").isalnum():
