@@ -170,6 +170,116 @@ def test_readiness_and_confirm_parity():
         check_parity("tier0_ready", "intake", "bug-1", doc, confirm)
 
 
+def run_with_active_slugs(gate, slugs, event):
+    old = _stage.active_slugs
+    _stage.active_slugs = lambda: set(slugs)
+    try:
+        return gate.run(event)
+    finally:
+        _stage.active_slugs = old
+
+
+def test_checkpoint_classifier():
+    """Ready-but-unapproved frontiers yield only for a human approval."""
+    gate = load_gate("gate_checkpoint_yield")
+    confirm = load_hook("confirm")
+    stop = {"hook_event_name": "Stop", "session_id": "s"}
+
+    root = fixture({
+        "docs/development/card/intake.json": FEATURE_INTAKE,
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
+    })
+    with root_at(root):
+        out = run_with_active_slugs(gate, {"card"}, stop)
+        check("complete_intake_yields",
+              out.get("terminal_yield") is True
+              and out.get("flow_status") == "waiting_for_human"
+              and out["checkpoints"][0]["unmet"] == ["approval:intake"], out)
+        check("no_active_slug_no_yield", gate.run(stop) == {"decision": "allow"})
+        check("non_stop_no_yield",
+              gate.run({"hook_event_name": "PreToolUse"}) == {"decision": "allow"})
+
+    root = fixture({"docs/development/card/intake.json": FEATURE_INTAKE})
+    with root_at(root):
+        check("incomplete_intake_no_yield",
+              run_with_active_slugs(gate, {"card"}, stop).get("terminal_yield")
+              is not True)
+
+    root = fixture({
+        "docs/development/card/intake.json": FEATURE_INTAKE,
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
+        "docs/development/card/contract.json": CONTRACT,
+        "openspec/changes/card/tasks.md": "# Tasks\n",
+    })
+    with root_at(root):
+        confirm.write_approval("intake", "card", via="test")
+        out = run_with_active_slugs(gate, {"card"}, stop)
+        check("complete_contract_yields",
+              out.get("terminal_yield") is True
+              and out["checkpoints"] == [{
+                  "slug": "card", "approval_stage": "contract",
+                  "next_stage": "implement", "unmet": ["approval:contract"],
+                  "command": "python .gigacode/hooks/confirm.py contract card",
+              }], out)
+
+    root = fixture({
+        "docs/development/card/intake.json": FEATURE_INTAKE,
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
+        "docs/development/card/contract.json": CONTRACT,
+    })
+    with root_at(root):
+        confirm.write_approval("intake", "card", via="test")
+        check("missing_tasks_no_contract_checkpoint",
+              run_with_active_slugs(gate, {"card"}, stop).get("terminal_yield")
+              is not True)
+
+    root = fixture({"docs/development/bug-1/intake.json": BUG_INTAKE,
+                    ".gigacode/quality-gates.json":
+                    {"test_globs": ["**/test_*.py"]}})
+    with root_at(root):
+        confirm.write_approval("intake", "bug-1", via="test")
+        check("missing_red_fact_no_human_checkpoint",
+              run_with_active_slugs(gate, {"bug-1"}, stop).get("terminal_yield")
+              is not True)
+
+    root = fixture({
+        "docs/development/card/intake.json": FEATURE_INTAKE,
+        "openspec/changes/card/proposal.md": PROPOSAL_OK,
+        "docs/development/card/contract.json": CONTRACT,
+        "openspec/changes/card/tasks.md": "# Tasks\n",
+    })
+    with root_at(root):
+        confirm.write_approval("intake", "card", via="test")
+        confirm.write_approval("contract", "card", via="test")
+        check("missing_verdict_no_human_checkpoint",
+              run_with_active_slugs(gate, {"card"}, stop).get("terminal_yield")
+              is not True)
+
+    root = fixture({
+        "docs/development/a/intake.json": FEATURE_INTAKE,
+        "openspec/changes/a/proposal.md": PROPOSAL_OK,
+        "docs/development/b/intake.json": FEATURE_INTAKE,
+        "openspec/changes/b/proposal.md": PROPOSAL_OK,
+    })
+    with root_at(root):
+        out = run_with_active_slugs(gate, {"b", "a"}, stop)
+        check("multiple_checkpoints_sorted",
+              [item["slug"] for item in out.get("checkpoints", [])] == ["a", "b"],
+              out)
+
+    root = fixture({
+        ".gigacode/stages.json": {"stages": [{"id": "bad", "order": 0,
+                                                   "entry_requires": [{"type": "unknown"}]}]},
+    })
+    with root_at(root):
+        try:
+            run_with_active_slugs(gate, {"card"}, stop)
+            check("unknown_predicate_propagates", False, "ValueError was swallowed")
+        except ValueError:
+            check("unknown_predicate_propagates", True)
+
+
 if __name__ == "__main__":
     test_readiness_and_confirm_parity()
+    test_checkpoint_classifier()
     print("PASS %d checks" % PASSED)
