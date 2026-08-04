@@ -79,7 +79,13 @@ def make_code_fixture():
 def make_clean_fixture():
     """Temp dir: no git repo, no changed code, no openspec change -> every Stop
     gate allows. Used to verify the budget counter resets on an allow."""
-    return tempfile.mkdtemp(prefix="router-clean-")
+    tmp = tempfile.mkdtemp(prefix="router-clean-")
+    os.makedirs(os.path.join(tmp, ".gigacode"))
+    shutil.copyfile(
+        os.path.join(ROOT, ".gigacode", "stages.json"),
+        os.path.join(tmp, ".gigacode", "stages.json"),
+    )
+    return tmp
 
 
 def main():

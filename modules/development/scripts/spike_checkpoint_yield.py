@@ -161,6 +161,7 @@ def run(event):
 '''
 
 ROUTER_AGGREGATION_NEEDLE = '''    final = aggregate(results)
+    final = resolve_terminal(event_name, final, records, config, event)
     final = apply_stop_budget(event_name, final, config, event)
 '''
 

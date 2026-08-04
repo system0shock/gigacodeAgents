@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -72,6 +73,56 @@ def fixture(files):
     for rel, value in files.items():
         write(root, rel, value)
     return root
+
+
+def run_router(router, event_name, payload, fixture_root):
+    env = dict(os.environ)
+    env["GIGACODE_ROOT"] = fixture_root
+    proc = subprocess.run(
+        [sys.executable, router, "--event", event_name],
+        input=json.dumps(payload).encode("utf-8"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(proc.stderr.decode("utf-8", errors="replace"))
+    return json.loads(proc.stdout.decode("utf-8"))
+
+
+def make_hooks_copy():
+    temp_root = tempfile.mkdtemp(prefix="checkpoint-production-hooks-")
+    copied = os.path.join(temp_root, "hooks")
+    shutil.copytree(HOOKS, copied)
+    return temp_root, os.path.join(copied, "router.py")
+
+
+def make_e2e_fixture():
+    fixture_root = tempfile.mkdtemp(prefix="checkpoint-production-flow-")
+    write(
+        fixture_root,
+        ".gigacode/stages.json",
+        open(os.path.join(ROOT, ".gigacode", "stages.json"),
+             encoding="utf-8").read(),
+    )
+    write(fixture_root, "docs/development/card/intake.json",
+          {"task_type": "feature"})
+    write(
+        fixture_root,
+        "openspec/changes/card/proposal.md",
+        "# Proposal\n\n## Why\nNeed a checkpoint.\n\n"
+        "## What Changes\nExercise terminal yield.\n",
+    )
+    write(fixture_root, "src/App.kt", "class App\n")
+    subprocess.run(
+        ["git", "init", "-q"],
+        cwd=fixture_root,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return fixture_root
 
 
 PROPOSAL_OK = "# Proposal\n\n## Why\nThe card flow needs a guard.\n\n## What Changes\nAdd the guard.\n"
@@ -580,10 +631,229 @@ def test_checkpoint_effect_boundary():
         shutil.rmtree(temp, ignore_errors=True)
 
 
+def test_production_config():
+    """Production config wires the terminal route and mutation boundary."""
+    config_path = os.path.join(HOOKS, "router.config.json")
+    with open(config_path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+
+    check("config_checkpoint_enabled",
+          config.get("checkpoint_yield") == {"enabled": True}, config)
+    critical = [
+        route for route in config["routes"]
+        if route.get("event") == "Stop" and route.get("safety_critical")
+    ]
+    check(
+        "config_terminal_critical_route",
+        len(critical) == 1
+        and critical[0]["gates"] == [
+            "gate_integrity", "gate_checkpoint_yield"],
+        critical,
+    )
+    check(
+        "config_integrity_runs_once",
+        sum(route.get("gates", []).count("gate_integrity")
+            for route in config["routes"]) == 1,
+        config,
+    )
+
+    ordinary = [
+        route for route in config["routes"]
+        if route.get("event") == "Stop" and not route.get("safety_critical")
+    ]
+    check(
+        "config_ordinary_stop_order",
+        len(ordinary) == 1
+        and ordinary[0]["gates"] == [
+            "validate_development_output", "gate_spec_structure",
+            "gate_build", "gate_repro", "gate_verdict",
+            "gate_stage_order",
+        ],
+        ordinary,
+    )
+
+    mutating_patterns = {
+        "^(Bash|Shell)$",
+        "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+        ("(?i)(?:write|edit|insert|create|replace|delete|append|prepend|"
+         "rename|truncate|patch|mkfile|new_file|put_file|move_file|save)"),
+    }
+    mutating_routes = [
+        route for route in config["routes"]
+        if route.get("event") == "PreToolUse"
+        and route.get("tool_pattern") in mutating_patterns
+    ]
+    check(
+        "config_mutating_routes_have_effect",
+        len(mutating_routes) == 7
+        and all(route.get("effect") == "mutating"
+                for route in mutating_routes),
+        mutating_routes,
+    )
+    prompt_routes = [
+        route for route in config["routes"]
+        if route.get("event") == "UserPromptSubmit"
+    ]
+    check(
+        "config_prompt_route_is_not_mutating",
+        len(prompt_routes) == 1 and "effect" not in prompt_routes[0],
+        prompt_routes,
+    )
+
+
+def test_production_end_to_end():
+    """Production routes yield, quiesce, release, and honor confirmation."""
+    hooks_root, router = make_hooks_copy()
+    fixture_root = make_e2e_fixture()
+    try:
+        stop_payload = {
+            "session_id": "e2e",
+            "last_assistant_message": "Waiting for intake approval.",
+        }
+        proposal_write = {
+            "session_id": "e2e",
+            "tool_name": "WriteFile",
+            "tool_input": {
+                "file_path": "openspec/changes/card/proposal.md",
+            },
+        }
+        contract_write = {
+            "session_id": "e2e",
+            "tool_name": "WriteFile",
+            "tool_input": {
+                "file_path": "docs/development/card/contract.json",
+            },
+        }
+        read_payload = {
+            "session_id": "e2e",
+            "tool_name": "ReadFile",
+            "tool_input": {
+                "file_path": "openspec/changes/card/proposal.md",
+            },
+        }
+        correction_prompt = {
+            "session_id": "e2e",
+            "prompt": "Revise intake before approval.",
+        }
+
+        stop = run_router(router, "Stop", stop_payload, fixture_root)
+        check(
+            "e2e_stop_terminal_allow",
+            stop["decision"] == "allow"
+            and stop["flow_status"] == "waiting_for_human"
+            and bool(stop.get("diagnostics")),
+            stop,
+        )
+        journal_path = os.path.join(hooks_root, "logs", "decisions.jsonl")
+        with open(journal_path, "r", encoding="utf-8") as handle:
+            stop_gates = [
+                record["gate"]
+                for record in (json.loads(line) for line in handle)
+                if record.get("kind") == "gate"
+                and record.get("event") == "Stop"
+            ]
+        check(
+            "e2e_all_stop_gates_run",
+            stop_gates == [
+                "gate_integrity", "gate_checkpoint_yield",
+                "validate_development_output", "gate_spec_structure",
+                "gate_build", "gate_repro", "gate_verdict",
+                "gate_stage_order",
+            ],
+            stop_gates,
+        )
+        mutation = run_router(
+            router, "PreToolUse", proposal_write, fixture_root)
+        check("e2e_latched_mutation_denied",
+              mutation["decision"] == "block", mutation)
+        read = run_router(router, "PreToolUse", read_payload, fixture_root)
+        check("e2e_latched_read_allowed", read["decision"] == "allow", read)
+
+        run_router(router, "UserPromptSubmit", correction_prompt, fixture_root)
+        check(
+            "e2e_prompt_releases_intake_edit",
+            run_router(router, "PreToolUse", proposal_write,
+                       fixture_root)["decision"] == "allow",
+        )
+        check(
+            "e2e_prompt_does_not_open_contract",
+            run_router(router, "PreToolUse", contract_write,
+                       fixture_root)["decision"] == "block",
+        )
+
+        env = dict(os.environ)
+        env["GIGACODE_ROOT"] = fixture_root
+        confirm = os.path.join(hooks_root, "hooks", "confirm.py")
+        proc = subprocess.run(
+            [sys.executable, confirm, "intake", "card"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            timeout=30,
+        )
+        check("e2e_confirm_succeeds", proc.returncode == 0,
+              proc.stderr.decode("utf-8", errors="replace"))
+        check(
+            "e2e_contract_after_approval",
+            run_router(router, "PreToolUse", contract_write,
+                       fixture_root)["decision"] == "allow",
+        )
+
+        write(
+            fixture_root,
+            "openspec/changes/card/proposal.md",
+            "# Proposal\n\n## Why\nNeed a checkpoint.\n\n"
+            "## What Changes\n",
+        )
+        incomplete = run_router(router, "Stop", stop_payload, fixture_root)
+        check("e2e_incomplete_stop_blocks",
+              incomplete["decision"] == "block", incomplete)
+        check("e2e_incomplete_stop_not_waiting",
+              incomplete.get("flow_status") != "waiting_for_human", incomplete)
+    finally:
+        shutil.rmtree(fixture_root, ignore_errors=True)
+        shutil.rmtree(hooks_root, ignore_errors=True)
+
+
+def test_disabled_feature_compatibility():
+    """Disabling checkpoint yield preserves the legacy Stop aggregate."""
+    hooks_root, router = make_hooks_copy()
+    fixture_root = make_e2e_fixture()
+    try:
+        config_path = os.path.join(hooks_root, "hooks", "router.config.json")
+        with open(config_path, "r", encoding="utf-8") as handle:
+            config = json.load(handle)
+        config["checkpoint_yield"]["enabled"] = False
+        with open(config_path, "w", encoding="utf-8", newline="") as handle:
+            json.dump(config, handle)
+
+        stop = run_router(
+            router,
+            "Stop",
+            {
+                "session_id": "disabled-e2e",
+                "last_assistant_message": "Waiting for intake approval.",
+            },
+            fixture_root,
+        )
+        check("disabled_e2e_keeps_legacy_block",
+              stop["decision"] == "block", stop)
+        state_path = os.path.join(
+            hooks_root, "logs", "checkpoint-state.json")
+        check("disabled_e2e_does_not_arm_latch",
+              not os.path.exists(state_path), state_path)
+    finally:
+        shutil.rmtree(fixture_root, ignore_errors=True)
+        shutil.rmtree(hooks_root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_readiness_and_confirm_parity()
     test_checkpoint_classifier()
     test_router_terminal_precedence()
     test_checkpoint_state_and_lifecycle()
     test_checkpoint_effect_boundary()
+    test_production_config()
+    test_production_end_to_end()
+    test_disabled_feature_compatibility()
     print("PASS %d checks" % PASSED)
