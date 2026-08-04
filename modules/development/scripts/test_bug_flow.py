@@ -907,8 +907,12 @@ def main():
     # Task 2: a feature intake REQUIRES proposal.md (intake now owns it,
     # Task 1 re-partition) -- fixture must provide it or write_approval raises.
     tmp = make_root(STAGES_FULL_BUG, files={
-        "docs/development/f0/intake.json": json.dumps({"task_type": "feature"}),
-        "openspec/changes/f0/proposal.md": "# Proposal\n"})
+        "docs/development/f0/intake.json": json.dumps({
+            "task_type": "feature", "scope_intent": "Guard card checkout",
+            "acceptance": ["card is blocked"], "understanding": "Confirm scope"}),
+        "openspec/changes/f0/proposal.md": (
+            "# Proposal\n\n## Why\nGuard the checkout.\n\n"
+            "## What Changes\nAdd the card guard.\n")})
     with root_at(tmp):
         made = confirm.write_approval("intake", "f0", via="test")
         check("feature_one_marker", len(made) == 1, made)

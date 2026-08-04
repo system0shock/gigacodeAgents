@@ -31,51 +31,6 @@ def _root():
     return os.environ.get("GIGACODE_ROOT") or ROOT
 
 
-def _bug_scope(slug):
-    """Spec §3.5: for a bug Tier 0/1 slug the intake stop also freezes scope.
-    Returns (tier, scope_globs, modules) or None when no collapse applies.
-    Raises ValueError when the collapse applies but scope fields are empty —
-    the confirm must not leave a half-collapsed state.
-
-    C1 (final-review fix): the mandatory repro-stage regression test lives
-    under the test tree, outside the intake-declared production scope_globs.
-    Left as-is, the generated contract would not cover the test write, and
-    gate_scope_guard/gate_stage_order's Stop union check would deadlock the
-    repro turn. So the returned scope_globs is intake scope_globs UNION the
-    configured test_globs (.gigacode/quality-gates.json), deduped, intake
-    globs first. Without test_globs configured AND without a declared
-    exception code, the repro test could never be written in-scope — that is
-    also a half-collapsed state, so it raises ValueError (same discipline:
-    before any marker or contract write)."""
-    ttype, tier = _stage.flow_profile(slug)
-    if ttype != "bug" or tier is None or tier > 1:
-        return None
-    with open(_stage.artifact_path("docs/development/<slug>/intake.json", slug),
-              "r", encoding="utf-8") as handle:
-        data = json.load(handle)
-    globs = [g for g in data.get("scope_globs") or [] if isinstance(g, str) and g.strip()]
-    mods = [m for m in data.get("modules") or [] if isinstance(m, str) and m.strip()]
-    if not globs or not mods:
-        raise ValueError("bug Tier %d: заполни scope_globs и modules в intake.json "
-                         "— intake-стоп замораживает scope (contract.json "
-                         "генерируется из них)" % tier)
-    test_globs = [g for g in _lib.load_quality_gates().get("test_globs") or []
-                  if isinstance(g, str) and g.strip()]
-    exception = data.get("exception")
-    has_exception = exception in _stage.BUG_ENUMS["exception"]
-    if not test_globs and not has_exception:
-        raise ValueError(
-            "bug Tier %d: test_globs не настроен в .gigacode/quality-gates.json "
-            "— без него обязательный падающий регрессионный тест (repro-стадия) "
-            "нельзя записать внутри scope контракта, и флоу зайдёт в тупик. "
-            "Настрой test_globs или согласуй exception-код в intake.json" % tier)
-    merged = list(globs)
-    for g in test_globs:
-        if g not in merged:
-            merged.append(g)
-    return tier, merged, mods
-
-
 def write_approval(stage, slug, via="cli"):
     """Validate stage/slug and write approvals/<slug>/<stage>.ok.
 
@@ -93,20 +48,11 @@ def write_approval(stage, slug, via="cli"):
         raise ValueError("invalid stage name")
     if not slug.replace("-", "").replace("_", "").isalnum():
         raise ValueError("invalid slug")
-    collapse = _bug_scope(slug) if stage == "intake" else None  # may raise
-    # tasks.md: presence-only for an openspec-flow contract (feature OR bug
-    # Tier 2). The plan (tasks) must EXIST to confirm the contract, but tasks.md
-    # is NOT added to sha_map -- it is unbound/unfrozen so the implement loop can
-    # tick its checkboxes. bug Tier 0/1 (collapse path) has no openspec change,
-    # so the "feature or Tier 2" guard skips them.
-    if stage == "contract":
-        ttype, tier = _stage.flow_profile(slug)
-        if ttype == "feature" or (ttype == "bug" and tier == 2):
-            tasks = _stage.artifact_path("openspec/changes/<slug>/tasks.md", slug)
-            if not os.path.isfile(tasks):
-                raise ValueError(
-                    "нет openspec/changes/%s/tasks.md — план (задачи) не готов, "
-                    "подтверждать contract нечего" % slug)
+    doc = _stage.load_doc()
+    readiness = _stage.approval_readiness(stage, slug, doc)
+    if not readiness["ready"]:
+        raise ValueError("; ".join(readiness["unmet"]))
+    collapse = _stage.bug_collapse_scope(slug) if stage == "intake" else None
     root = _root()
     # Task 2: the marker binds to a LIST of candidate artifacts. A candidate
     # is bound (hashed into sha256_map) whenever it exists on disk; it is
