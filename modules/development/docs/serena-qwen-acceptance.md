@@ -8,3 +8,5 @@
 4. Выполните `python scripts/configure_serena.py disable`, перезапустите Qwen/GigaCode, повторите prompt и зафиксируйте `recovery result`: первый prompt достигнут, Serena не запущена, поиск — `rg` / `git grep`.
 
 Все поля содержат фактические наблюдения.
+
+**Acceptance rule:** blocked or incomplete = not pass/release blocker.
