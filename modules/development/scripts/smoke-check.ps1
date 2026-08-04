@@ -329,7 +329,7 @@ if (Get-Command openspec -ErrorAction SilentlyContinue) {
 
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {
-  throw "Serena profile is inconsistent; no settings were changed"
+  throw "Serena profile check failed (exit $LASTEXITCODE); no settings were changed. Output: $serenaStatus"
 }
 switch ($serenaStatus) {
   "disabled" { Write-Host "Serena profile disabled; rg / git grep is active" }

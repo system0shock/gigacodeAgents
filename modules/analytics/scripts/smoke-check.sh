@@ -116,7 +116,8 @@ python scripts/test_router.py
 python scripts/test_gates.py
 python scripts/test_module_map.py
 if ! serena_status="$(python scripts/configure_serena.py status)"; then
-  echo "Serena profile is inconsistent; no settings were changed" >&2
+  echo "Serena profile check failed; no settings were changed:" >&2
+  printf '%s\n' "$serena_status" >&2
   exit 1
 fi
 case "$serena_status" in
