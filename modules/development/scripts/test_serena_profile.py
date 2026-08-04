@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Executable contract for the development Serena opt-in profile."""
+import importlib
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+EXPECTED_SERVER = {
+    "command": "serena",
+    "args": ["start-mcp-server", "--context", "ide", "--project-from-cwd"],
+}
+
+
+def fixture_settings():
+    tmp = tempfile.TemporaryDirectory(prefix="dev-serena-profile-")
+    path = Path(tmp.name) / "settings.json"
+    shutil.copy(ROOT / ".gigacode" / "settings.json", path)
+    return tmp, path
+
+
+def settings_at(path):
+    return json.loads(path.read_text("utf-8"))
+
+
+def serena_hook_entries(settings):
+    return [
+        wrapper
+        for event in settings["hooks"].values()
+        for entry in event
+        for wrapper in entry.get("hooks", [])
+        if wrapper.get("command", "").startswith("serena-hooks ")
+    ]
+
+
+def run_hook_entries(settings):
+    return [
+        wrapper
+        for event in settings["hooks"].values()
+        for entry in event
+        for wrapper in entry.get("hooks", [])
+        if "run-hook.cjs" in wrapper.get("command", "")
+    ]
+
+
+def test_baseline_has_no_serena_bootstrap():
+    settings = settings_at(ROOT / ".gigacode" / "settings.json")
+    assert "serena" not in settings.get("mcpServers", {})
+    assert "serena-hooks" not in json.dumps(settings["hooks"])
+
+
+def test_enable_without_binaries_preserves_file(manager):
+    tmp, path = fixture_settings()
+    try:
+        before = path.read_bytes()
+        assert manager.enable(path, which=lambda name: None) == manager.MISSING_EXECUTABLE
+        assert path.read_bytes() == before
+    finally:
+        tmp.cleanup()
+
+
+def test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager):
+    tmp, path = fixture_settings()
+    try:
+        before = settings_at(path)
+        expected_run_hooks = run_hook_entries(before)
+        expected_context7 = before["mcpServers"]["context7"]
+        present = lambda name: "C:/tools/" + name
+
+        assert manager.enable(path, which=present) == manager.CHANGED
+        enabled = settings_at(path)
+        assert manager.classify(enabled) == manager.ENABLED
+        assert enabled["mcpServers"]["serena"] == EXPECTED_SERVER
+        assert len([name for name in enabled["mcpServers"] if name == "serena"]) == 1
+        assert len(serena_hook_entries(enabled)) == 4
+
+        assert manager.enable(path, which=present) == manager.UNCHANGED
+        assert manager.disable(path) == manager.CHANGED
+        disabled = settings_at(path)
+        assert manager.classify(disabled) == manager.DISABLED
+        assert "serena" not in disabled["mcpServers"]
+        assert serena_hook_entries(disabled) == []
+        assert disabled["mcpServers"]["context7"] == expected_context7
+        assert run_hook_entries(disabled) == expected_run_hooks
+        assert manager.disable(path) == manager.UNCHANGED
+    finally:
+        tmp.cleanup()
+
+
+def test_custom_serena_configuration_is_inconsistent_and_unchanged(manager):
+    tmp, path = fixture_settings()
+    try:
+        settings = settings_at(path)
+        settings["mcpServers"]["serena"] = {"command": "custom-serena"}
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        before = path.read_bytes()
+
+        assert manager.classify(settings_at(path)) == manager.INCONSISTENT
+        assert manager.enable(path, which=lambda name: "C:/tools/" + name) == manager.INCONSISTENT
+        assert path.read_bytes() == before
+    finally:
+        tmp.cleanup()
+
+
+def main():
+    test_baseline_has_no_serena_bootstrap()
+    sys.path.insert(0, str(SCRIPTS))
+    manager = importlib.import_module("configure_serena")
+    test_enable_without_binaries_preserves_file(manager)
+    test_enable_disable_are_idempotent_and_preserve_unrelated_configuration(manager)
+    test_custom_serena_configuration_is_inconsistent_and_unchanged(manager)
+    print("All Serena profile contract checks passed")
+
+
+if __name__ == "__main__":
+    main()
