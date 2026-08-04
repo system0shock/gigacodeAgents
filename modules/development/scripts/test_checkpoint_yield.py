@@ -815,6 +815,106 @@ def test_production_end_to_end():
         shutil.rmtree(hooks_root, ignore_errors=True)
 
 
+def test_production_fatal_precedence_end_to_end():
+    """A real integrity fatal outranks a real checkpoint candidate."""
+    hooks_root, router = make_hooks_copy()
+    fixture_root = make_e2e_fixture()
+    try:
+        env = dict(os.environ)
+        env["GIGACODE_ROOT"] = fixture_root
+        integrity = os.path.join(hooks_root, "hooks", "integrity.py")
+        generated = subprocess.run(
+            [sys.executable, integrity, "generate"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            timeout=30,
+        )
+        manifest_path = os.path.join(
+            fixture_root, ".gigacode", "integrity.manifest")
+        check(
+            "e2e_fatal_fixture_manifest_generated",
+            generated.returncode == 0 and os.path.exists(manifest_path),
+            generated.stderr.decode("utf-8", errors="replace"),
+        )
+
+        candidate = run_router(
+            router,
+            "Stop",
+            {
+                "session_id": "fatal-candidate",
+                "last_assistant_message": "Waiting for intake approval.",
+            },
+            fixture_root,
+        )
+        check(
+            "e2e_fatal_fixture_has_checkpoint_candidate",
+            candidate["decision"] == "allow"
+            and candidate.get("terminal_yield") is True
+            and candidate.get("flow_status") == "waiting_for_human",
+            candidate,
+        )
+
+        checkpoint_state = os.path.join(
+            hooks_root, "logs", "checkpoint-state.json")
+        os.remove(checkpoint_state)
+        stages_path = os.path.join(
+            fixture_root, ".gigacode", "stages.json")
+        with open(stages_path, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+
+        fatal_session = "fatal-e2e"
+        fatal = run_router(
+            router,
+            "Stop",
+            {
+                "session_id": fatal_session,
+                "last_assistant_message": "Waiting for intake approval.",
+            },
+            fixture_root,
+        )
+        journal_path = os.path.join(hooks_root, "logs", "decisions.jsonl")
+        with open(journal_path, "r", encoding="utf-8") as handle:
+            fatal_stop_gates = [
+                record["gate"]
+                for record in (json.loads(line) for line in handle)
+                if record.get("kind") == "gate"
+                and record.get("event") == "Stop"
+                and record.get("session_id") == fatal_session
+            ]
+        check(
+            "e2e_fatal_all_stop_gates_run",
+            fatal_stop_gates == [
+                "gate_integrity", "gate_checkpoint_yield",
+                "validate_development_output", "gate_spec_structure",
+                "gate_build", "gate_repro", "gate_verdict",
+                "gate_stage_order",
+            ],
+            fatal_stop_gates,
+        )
+        check(
+            "e2e_integrity_fatal_overrides_checkpoint",
+            fatal["decision"] == "block"
+            and fatal.get("terminal_yield") is not True
+            and fatal.get("flow_status") != "waiting_for_human",
+            fatal,
+        )
+        check(
+            "e2e_integrity_fatal_names_violation",
+            "integrity violation" in fatal.get("reason", "").lower()
+            and "modified: stages.json" in fatal.get("reason", ""),
+            fatal,
+        )
+        check(
+            "e2e_integrity_fatal_does_not_arm_checkpoint",
+            not os.path.exists(checkpoint_state),
+            checkpoint_state,
+        )
+    finally:
+        shutil.rmtree(fixture_root, ignore_errors=True)
+        shutil.rmtree(hooks_root, ignore_errors=True)
+
+
 def test_disabled_feature_compatibility():
     """Disabling checkpoint yield preserves the legacy Stop aggregate."""
     hooks_root, router = make_hooks_copy()
@@ -855,5 +955,6 @@ if __name__ == "__main__":
     test_checkpoint_effect_boundary()
     test_production_config()
     test_production_end_to_end()
+    test_production_fatal_precedence_end_to_end()
     test_disabled_feature_compatibility()
     print("PASS %d checks" % PASSED)
