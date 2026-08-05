@@ -7,14 +7,18 @@ import _stage
 
 
 def checkpoint_for_slug(slug, doc):
+    _stage.validate_slug(slug)
     cfg = _stage.cfg_from_doc(doc)
     stages = [s for s in sorted(doc.get("stages", []),
                                 key=lambda x: x.get("order", 0))
               if _stage.stage_applies(s, slug)]
     evaluated = []
     for stage in stages:
+        _stage.validate_stage(stage.get("id"))
         outcomes = []
         for pred in _stage.stage_entry_requires(stage, slug):
+            if pred.get("type") == "approval":
+                _stage.validate_stage(pred.get("stage"))
             ok, label = _stage.predicate_holds(pred, slug, cfg)
             outcomes.append((pred, ok, label))
         evaluated.append((stage, outcomes))
@@ -46,8 +50,7 @@ def checkpoint_for_slug(slug, doc):
                 "approval_stage": approval_stage,
                 "next_stage": next_stage.get("id"),
                 "unmet": [label],
-                "command": "python .gigacode/hooks/confirm.py %s %s"
-                           % (approval_stage, slug),
+                "command": _stage.confirm_command(approval_stage, slug),
             })
         return records
     return []
@@ -58,7 +61,10 @@ def run(event):
         return {"decision": "allow"}
     doc = _stage.load_doc()
     checkpoints = []
-    for slug in sorted(_stage.active_slugs()):
+    slugs = list(_stage.active_slugs())
+    for slug in slugs:
+        _stage.validate_slug(slug)
+    for slug in sorted(slugs):
         checkpoints.extend(checkpoint_for_slug(slug, doc))
     checkpoints.sort(key=lambda item: (item["slug"], item["approval_stage"],
                                        item["next_stage"] or ""))

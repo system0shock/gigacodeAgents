@@ -44,10 +44,8 @@ def write_approval(stage, slug, via="cli"):
     (_stage.bug_collapse_scope, may raise ValueError on empty scope_globs/modules) runs
     BEFORE the intake marker is written, so a failed collapse leaves no
     half-approved state (no intake marker either)."""
-    if not stage.isidentifier() and not stage.replace("-", "").isalnum():
-        raise ValueError("invalid stage name")
-    if not slug.replace("-", "").replace("_", "").isalnum():
-        raise ValueError("invalid slug")
+    _stage.validate_stage(stage)
+    _stage.validate_slug(slug)
     doc = _stage.load_doc()
     readiness = _stage.approval_readiness(stage, slug, doc)
     if not readiness["ready"]:

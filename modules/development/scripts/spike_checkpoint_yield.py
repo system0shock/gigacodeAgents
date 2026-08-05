@@ -267,6 +267,7 @@ def install_experimental_overlay(hooks_root):
     config_path = os.path.join(copied, "router.config.json")
     with open(config_path, "r", encoding="utf-8") as handle:
         config = json.load(handle)
+    config["checkpoint_yield"] = {"enabled": True}
     stop_route = next(route for route in config["routes"] if route["event"] == "Stop")
     stop_route["gates"].append("gate_checkpoint_yield")
     write_route = next(

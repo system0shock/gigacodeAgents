@@ -19,6 +19,33 @@ import _lib
 
 DEV_SLUG_RE = re.compile(r"(?:^|/)docs/development/([^/]+)/", re.IGNORECASE)
 OSX_SLUG_RE = re.compile(r"(?:^|/)openspec/changes/([^/]+)/", re.IGNORECASE)
+CHECKPOINT_IDENTITY_LIMIT = 150
+CONFIRM_COMMAND_PREFIX = "python .gigacode/hooks/confirm.py"
+
+
+def validate_slug(slug):
+    """Return a safe approval path/shell component or raise ValueError."""
+    if (not isinstance(slug, str)
+            or len(slug) > CHECKPOINT_IDENTITY_LIMIT
+            or not slug.replace("-", "").replace("_", "").isalnum()):
+        raise ValueError("invalid slug")
+    return slug
+
+
+def validate_stage(stage):
+    """Return a stage accepted by confirm.py without shell metacharacters."""
+    if (not isinstance(stage, str)
+            or len(stage) > CHECKPOINT_IDENTITY_LIMIT
+            or (not stage.isidentifier()
+                and not stage.replace("-", "").isalnum())):
+        raise ValueError("invalid stage name")
+    return stage
+
+
+def confirm_command(stage, slug):
+    """Return the only command accepted in checkpoint terminal metadata."""
+    return "%s %s %s" % (
+        CONFIRM_COMMAND_PREFIX, validate_stage(stage), validate_slug(slug))
 
 
 def stages_path():
@@ -523,6 +550,8 @@ def bug_collapse_scope(slug):
 
 
 def approval_readiness(stage, slug, doc=None):
+    validate_stage(stage)
+    validate_slug(slug)
     doc = load_doc() if doc is None else doc
     cfg, unmet = cfg_from_doc(doc), []
 
