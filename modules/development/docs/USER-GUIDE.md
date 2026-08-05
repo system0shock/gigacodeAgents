@@ -61,8 +61,8 @@ serena init                         # инициализирует LSP-бэке�
 serena project create               # создаёт .serena/project.yml в текущем репо
 ```
 Обязательно добавьте поле `languages:` в `.serena/project.yml` — без него Serena 1.5.3+ не определяет язык проекта.
-На Qwen/GigaCode MCP-сервер Serena может стартовать вне корня проекта; если Serena сообщает неверный рут,
-передайте явный путь в аргументах запуска: `--project <путь>` вместо `--project-from-cwd`.
+Установка бинарников сама по себе не включает Serena в шаблоне — базовый профиль Serena-free. Чтобы MCP-сервер и хуки стартовали в сессии, после установки шаблона в репо выполните `python scripts/configure_serena.py enable` и перезапустите Qwen/GigaCode (см. [Serena: явное включение](#serena-явное-включение)).
+В сессии Serena стартует только после `enable`; если она сообщает неверный рут проекта, передайте явный путь в аргументах запуска: `--project <путь>` вместо `--project-from-cwd`.
 Без Serena агенты ищут существующий код через `rg` (текстовый поиск).
 Замечание: Java покрыта надёжно (JDT LS), Kotlin-LSP слабее — проверьте на своём коде.
 </details>
@@ -294,8 +294,7 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 
 ### MCP-серверы и карта модулей
 
-- **Serena** — семантический поиск символов (фундамент «ищи перед тем как
-  создавать»); fallback — `rg`.
+- **Serena** (опционально, включается через `python scripts/configure_serena.py enable`) — семантический поиск символов для правила «ищи перед тем как создавать»; без неё — `rg`.
 - **Context7** — свежие доки библиотек против галлюцинаций API; fallback —
   знания модели + ручная проверка.
 - **Graphify → `module-map.md`** — компактная карта модулей (и, что важно для
@@ -490,3 +489,6 @@ preflight — в [`quality-gates.md`](quality-gates.md).
 
 Журнал всех решений — `.gigacode/logs/decisions.jsonl`; по нему удобно тюнить
 систему и понимать, почему гейт сработал.
+## Serena: явное включение
+
+Serena выключена по умолчанию и не стартует сама. В каталоге `modules/development` используйте `python scripts/configure_serena.py status`, `python scripts/configure_serena.py enable` или `python scripts/configure_serena.py disable`; после изменения профиля перезапустите Qwen/GigaCode. Базовый поиск — `rg` или `git grep`. Состояние `inconsistent` сохраняет пользовательскую конфигурацию. Приёмочный сценарий: [`serena-qwen-acceptance.md`](serena-qwen-acceptance.md).

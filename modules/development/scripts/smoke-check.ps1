@@ -327,11 +327,18 @@ if (Get-Command openspec -ErrorAction SilentlyContinue) {
   Write-Warning "SKIP: openspec CLI not installed; spec validation not run"
 }
 
-if (Get-Command serena -ErrorAction SilentlyContinue) {
-  Write-Host "serena CLI available"
-} else {
-  Write-Warning "NOTE: serena CLI not installed; Serena MCP will not start. Install with: uv tool install -p 3.13 serena-agent"
+$serenaStatus = python scripts/configure_serena.py status
+if ($LASTEXITCODE -ne 0) {
+  throw "Serena profile check failed (exit $LASTEXITCODE); no settings were changed. Output: $serenaStatus"
 }
+switch ($serenaStatus) {
+  "disabled" { Write-Host "Serena profile disabled; rg / git grep is active" }
+  "enabled" { Write-Host "Serena profile enabled" }
+  default { throw "Unexpected Serena profile status: $serenaStatus" }
+}
+
+python scripts/test_serena_profile.py --allow-enabled-profile
+if ($LASTEXITCODE -ne 0) { throw "test_serena_profile.py failed" }
 
 $launcher = '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse
 if ($launcher -notmatch '"permissionDecision":\s*"deny"') {
