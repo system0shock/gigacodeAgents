@@ -38,6 +38,7 @@ $required = @(
   "scripts/build_module_map.py",
   "scripts/test_module_map.py",
   "scripts/test_stage_order.py",
+  "scripts/test_tree_baseline.py",
   "scripts/test_quality_gates.py",
   "scripts/test_verdict.py",
   "scripts/test_scope_guard.py",
@@ -253,6 +254,11 @@ if ($LASTEXITCODE -ne 0) {
 python scripts/test_stage_order.py
 if ($LASTEXITCODE -ne 0) {
   throw "stage-order tests failed"
+}
+
+python scripts/test_tree_baseline.py
+if ($LASTEXITCODE -ne 0) {
+  throw "tree-baseline tests failed"
 }
 
 python scripts/test_bug_flow.py
