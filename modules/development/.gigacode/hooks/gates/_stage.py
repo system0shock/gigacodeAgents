@@ -407,6 +407,8 @@ def predicate_holds(pred, slug, cfg):
                 return False, ("intake.json: недопустимые значения: " + ", ".join(
                     "%s=%r (ожидается %s)" % (f, data.get(f), "|".join(BUG_ENUMS[f]))
                     for f in bad))
+            if not isinstance(data.get("behavior_change"), bool):
+                return False, "intake.json: behavior_change must be boolean"
             # Tier 0/1 requires a reproduced bug or a human-approved exception
             # (spec §3.6). Tier 2 goes to the full flow where the contract stop
             # carries the decision, so repro_status alone does not block it.

@@ -35,6 +35,20 @@ function run(results, { event = "PreToolUse", platform = "win32" } = {}) {
   return { out, code };
 }
 
+function runArgv(results, argv, { platform = "win32" } = {}) {
+  let out = "";
+  const code = hook.main({
+    spawnSync: seq(results),
+    argv,
+    input: Buffer.from("{}"),
+    stdout: (s) => { out += s; },
+    stderr: () => {},
+    platform,
+    env: {},
+  });
+  return { out, code };
+}
+
 // 1. MS-Store shim first, real Python next -> must fall through to the working one.
 const r1 = run([shim(), works()], { event: "PreToolUse" });
 check("shim_then_working_uses_working", r1.out.includes('"decision":"allow"'), r1.out);
@@ -59,5 +73,10 @@ check("all_dead_nongating_fails_open", r5.out.trim() === "{}", r5.out);
 // 6. Timeout (hang) on a gating event -> FAIL CLOSED, never silently allow.
 const r6 = run([timedout()], { event: "Stop" });
 check("timeout_stop_fails_closed", r6.out.includes('"decision":"block"'), r6.out);
+
+// GigaCode may pass --event=value. With no Python, PreToolUse must fail closed.
+const r7 = runArgv([shim(), shim(), shim()], ["--event=PreToolUse"]);
+check("equals_event_pretooluse_fails_closed",
+  r7.out.includes('"permissionDecision":"deny"') && r7.out.includes('"decision":"block"'), r7.out);
 
 console.log("\nAll " + passed + " launcher checks passed");

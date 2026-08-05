@@ -34,7 +34,9 @@ const DEFAULT_TIMEOUT_MS = 1260000;
 
 function eventName(argv) {
   const i = argv.indexOf("--event");
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : "";
+  if (i >= 0 && argv[i + 1]) return argv[i + 1];
+  const prefixed = argv.find((arg) => arg.startsWith("--event="));
+  return prefixed ? prefixed.slice("--event=".length) : "";
 }
 
 function failClosedDecision(event, reason) {

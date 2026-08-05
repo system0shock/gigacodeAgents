@@ -189,7 +189,8 @@ INTAKE_STAGES = {
 FULL_FEATURE = {"task_type": "feature", "scope_intent": "block card on fraud",
                 "acceptance": ["status -> BLOCKED"], "understanding": "restate ..."}
 FULL_BUG = {"task_type": "bug", "repro": "POST /x 500", "expected": "200",
-            "actual": "500", "severity": "high", "understanding": "restate ..."}
+            "actual": "500", "severity": "high", "understanding": "restate ...",
+            "behavior_change": False}
 
 
 def _intake_file(slug, obj):

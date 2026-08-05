@@ -191,6 +191,18 @@ def main():
     with root_at(tmp):
         ok, label = stage_mod.predicate_holds({"type": "intake_complete"}, "s2", cfg)
         check("missing_named", not ok and "behavior_change" in label, label)
+    for slug, value in (("s2-string", "true"), ("s2-number", 1)):
+        tmp = make_root(STAGES_BUG, files={"docs/development/%s/intake.json" % slug:
+            json.dumps(dict(BUG_INTAKE_OK, behavior_change=value))})
+        with root_at(tmp):
+            ok, label = stage_mod.predicate_holds({"type": "intake_complete"}, slug, cfg)
+            check("behavior_change_%s_blocked" % slug, not ok and "behavior_change" in label, label)
+    for slug, value in (("s2-false", False), ("s2-true", True)):
+        tmp = make_root(STAGES_BUG, files={"docs/development/%s/intake.json" % slug:
+            json.dumps(dict(BUG_INTAKE_OK, behavior_change=value))})
+        with root_at(tmp):
+            ok, label = stage_mod.predicate_holds({"type": "intake_complete"}, slug, cfg)
+            check("behavior_change_%s_accepted" % slug, ok, label)
 
     # T1d repro_status != reproduced without exception blocks Tier 0/1 intake
     tmp = make_root(STAGES_BUG, files={"docs/development/s3/intake.json":
