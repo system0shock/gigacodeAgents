@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Offline tests for the session tree baseline (dirty-tree deadlock fix,
+2026-08-05). Run from the module root:
+    python scripts/test_tree_baseline.py
+
+Pattern: temp dir + GIGACODE_ROOT override + real git fixtures (same as
+test_stage_order.py). No session_id / no baseline => today's behavior."""
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GATES_DIR = os.path.join(ROOT, ".gigacode", "hooks", "gates")
+HOOKS_DIR = os.path.join(ROOT, ".gigacode", "hooks")
+PASSED = 0
+
+
+def check(name, condition, detail=""):
+    global PASSED
+    if not condition:
+        raise SystemExit(f"FAIL {name}: {detail}")
+    PASSED += 1
+    print(f"ok: {name}")
+
+
+def load_gate(name):
+    path = os.path.join(GATES_DIR, name + ".py")
+    spec = importlib.util.spec_from_file_location("test_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class root_at:
+    """Context manager: point _lib.root() at a fixture tree, clean up after."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+
+    def __enter__(self):
+        self._orig = os.environ.get("GIGACODE_ROOT")
+        os.environ["GIGACODE_ROOT"] = self.tmp
+        return self.tmp
+
+    def __exit__(self, *exc):
+        if self._orig is None:
+            os.environ.pop("GIGACODE_ROOT", None)
+        else:
+            os.environ["GIGACODE_ROOT"] = self._orig
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        return False
+
+
+def make_dir():
+    return tempfile.mkdtemp(prefix="treebaseline-test-")
+
+
+def write_file(tmp, rel, content="x\n"):
+    dest = os.path.join(tmp, *rel.split("/"))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "w", encoding="utf-8", newline="") as handle:
+        handle.write(content)
+    return rel
+
+
+def git(args, tmp):
+    r = subprocess.run(["git"] + args, cwd=tmp, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} failed: {r.stdout}")
+
+
+def git_init(tmp):
+    git(["init", "-q"], tmp)
+
+
+def git_commit_all(tmp, msg="init"):
+    git(["add", "-A"], tmp)
+    git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", msg], tmp)
+
+
+def test_lib_primitives():
+    lib = load_gate("_lib")
+    # baseline roundtrip: dirty paths + content hashes
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "src/old.kt", "class Old\n")   # pre-existing dirt
+            lib.write_tree_baseline("sess-1")
+            data = lib.load_tree_baseline("sess-1")
+            check("baseline_written", data is not None, "baseline missing")
+            check("baseline_has_path", "src/old.kt" in data, data)
+            import hashlib
+            want = hashlib.sha256(b"class Old\n").hexdigest()
+            check("baseline_hash", data["src/old.kt"] == want, data["src/old.kt"])
+            # empty / default session ids never read/write a baseline
+            check("baseline_empty_sid", lib.load_tree_baseline("") is None)
+            check("baseline_default_sid", lib.load_tree_baseline("default") is None)
+            # session_filter: new dirt passes, untouched pre-existing filtered,
+            # MODIFIED pre-existing passes (hash differs)
+            write_file(tmp, "src/new.kt", "class New\n")
+            filtered = lib.session_filter(["src/old.kt", "src/new.kt"], "sess-1")
+            check("filter_new_passes", "src/new.kt" in filtered, filtered)
+            check("filter_preexisting_dropped", "src/old.kt" not in filtered, filtered)
+            write_file(tmp, "src/old.kt", "class Old // touched by session\n")
+            filtered = lib.session_filter(["src/old.kt"], "sess-1")
+            check("filter_modified_preexisting_passes", filtered == ["src/old.kt"], filtered)
+            # no baseline -> identity (fail-safe)
+            check("filter_no_baseline_identity",
+                  lib.session_filter(["a.py", "b.kt"], "no-such-session") == ["a.py", "b.kt"])
+            # changed_code_files(paths=...) scopes the filter
+            check("ccf_explicit_list",
+                  lib.changed_code_files(["src/a.kt", "docs/x.md"]) == ["src/a.kt"])
+            # nested flow trees are not production code (3531-file incident)
+            check("ccf_nested_gigacode_excluded",
+                  lib.changed_code_files(
+                      [".acceptance-x/.gigacode/hooks/router.py",
+                       "bugflow-test/openspec/changes/y/tasks.py",
+                       "src/real.kt"]) == ["src/real.kt"])
+            # prune keeps the newest N baselines
+            for i in range(5):
+                lib.write_tree_baseline("prune-%d" % i)
+            lib.prune_tree_baselines(keep=3)
+            left = [n for n in os.listdir(os.path.join(tmp, ".gigacode", "state"))
+                    if n.startswith("tree-baseline-")]
+            check("prune_keeps_three", len(left) == 3, left)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_nested_repo_paths():
+    """Monorepo layout (Codex review #3): the git root is ABOVE the module
+    root. git status paths are repo-root-relative, so the lib must rebase them
+    onto the module root and drop entries outside it — otherwise
+    session_filter hashes root()/p that does not exist (None == None) and the
+    whole enforcement silently fails open."""
+    lib = load_gate("_lib")
+    outer = make_dir()                      # git root
+    module = os.path.join(outer, "modules", "dev")
+    os.makedirs(module)
+    try:
+        git_init(outer)
+        with root_at(module):
+            write_file(module, "src/in_module.kt", "class A\n")
+            write_file(outer, "elsewhere/outside.kt", "class B\n")
+            paths = [p for _xy, p in lib.git_status_entries()]
+            check("nested_in_module_rebased", "src/in_module.kt" in paths, paths)
+            check("nested_outside_dropped",
+                  all("outside.kt" not in p for p in paths), paths)
+            # baseline hashing works on rebased paths
+            lib.write_tree_baseline("sess-nested")
+            data = lib.load_tree_baseline("sess-nested")
+            import hashlib
+            want = hashlib.sha256(b"class A\n").hexdigest()
+            check("nested_baseline_hash",
+                  data.get("src/in_module.kt") == want, data)
+            # session_filter detects a modification of the rebased path
+            write_file(module, "src/in_module.kt", "class A2\n")
+            filtered = lib.session_filter(["src/in_module.kt"], "sess-nested")
+            check("nested_filter_modified",
+                  filtered == ["src/in_module.kt"], filtered)
+    finally:
+        shutil.rmtree(outer, ignore_errors=True)
+
+
+def main():
+    test_lib_primitives()
+    test_nested_repo_paths()
+    print(f"\nAll {PASSED} tree-baseline checks passed")
+
+
+if __name__ == "__main__":
+    main()
