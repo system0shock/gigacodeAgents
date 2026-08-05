@@ -168,9 +168,44 @@ def test_nested_repo_paths():
         shutil.rmtree(outer, ignore_errors=True)
 
 
+def test_symlinked_module_root_paths():
+    """A linked module root must rebase against Git's physical toplevel."""
+    lib = load_gate("_lib")
+    outer = make_dir()
+    link_root = make_dir()
+    module = os.path.join(outer, "modules", "dev")
+    linked_module = os.path.join(link_root, "module-link")
+    os.makedirs(module)
+    try:
+        git_init(outer)
+        try:
+            if os.name == "nt":
+                result = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", linked_module, module],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                if result.returncode != 0:
+                    raise OSError(result.stdout)
+            else:
+                os.symlink(module, linked_module, target_is_directory=True)
+        except (NotImplementedError, OSError) as exc:
+            print(f"skip: symlinked_module_root_paths ({exc})")
+            return
+        with root_at(linked_module):
+            write_file(module, "src/via_link.kt", "class Linked\n")
+            # Git may resolve a junction before returning its toplevel. Force
+            # that valid physical-path result while keeping the real status call.
+            lib._TOPLEVEL_CACHE[linked_module] = os.path.realpath(outer)
+            paths = [p for _xy, p in lib.git_status_entries()]
+            check("symlink_module_root_rebased", "src/via_link.kt" in paths, paths)
+    finally:
+        shutil.rmtree(link_root, ignore_errors=True)
+        shutil.rmtree(outer, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
+    test_symlinked_module_root_paths()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 

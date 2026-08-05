@@ -433,12 +433,13 @@ def git_status_entries():
     prefix = ""
     toplevel = _git_toplevel()
     if toplevel:
-        nb = os.path.normcase(os.path.normpath(root()))
-        nt = os.path.normcase(toplevel)
+        base = os.path.normpath(os.path.realpath(root()))
+        top = os.path.normpath(os.path.realpath(toplevel))
+        nb = os.path.normcase(base)
+        nt = os.path.normcase(top)
         if nb != nt:
             if nb.startswith(nt + os.sep):
-                prefix = os.path.relpath(os.path.normpath(root()),
-                                         toplevel).replace(os.sep, "/") + "/"
+                prefix = os.path.relpath(base, top).replace(os.sep, "/") + "/"
             else:  # unreachable in practice: toplevel was found from cwd=root()
                 journal_skip("git_changed_paths", "root() outside git toplevel")
                 return []
