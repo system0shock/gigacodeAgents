@@ -609,6 +609,82 @@ def test_vdo_session_scoped_and_parking():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_build_verdict_repro_session_scoped():
+    lib = load_gate("_lib")
+    # gate_build: pre-existing code dirt does not engage the build
+    gb = load_gate("gate_build")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "src/old.kt", "class O\n")
+            lib.write_tree_baseline("sess-build")
+            write_file(tmp, ".gigacode/quality-gates.json", json.dumps(
+                {"build": {"command": "python -c \"exit(1)\""}}))
+            out = gb.run({"hook_event_name": "Stop", "session_id": "sess-build"})
+            check("build_preexisting_skip", out["decision"] == "allow", out)
+            write_file(tmp, "src/new.kt", "class N\n")
+            out = gb.run({"hook_event_name": "Stop", "session_id": "sess-build"})
+            check("build_session_code_runs", out["decision"] == "block", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # gate_repro: a stale bug slug's repro-request is not re-run for a fresh
+    # session (machine writes must not re-activate stale slugs)
+    gr = load_gate("gate_repro")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "docs/development/stale-bug/intake.json", json.dumps(
+                {"task_type": "bug", "behavior_change": False,
+                 "expected_basis": "obvious-defect", "expected_ref": "r",
+                 "root_cause_status": "identified", "repro_status": "reproduced"}))
+            write_file(tmp, "docs/development/stale-bug/repro-request.json",
+                       json.dumps({"test_id": "T", "test_files": ["t.py"]}))
+            lib.write_tree_baseline("sess-repro")
+            gr.run({"hook_event_name": "Stop", "session_id": "sess-repro"})
+            check("repro_stale_slug_not_produced",
+                  not os.path.exists(os.path.join(
+                      tmp, "docs", "development", "stale-bug", "repro.json")))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_context_inject_session_steer():
+    gate = load_gate("gate_context_inject")
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            gig = os.path.join(tmp, ".gigacode")
+            os.makedirs(gig)
+            with open(os.path.join(gig, "stages.json"), "w", encoding="utf-8") as h:
+                json.dump(STOP_STAGES, h)
+            git_init(tmp)
+            # stale task artifacts: dirty, but baselined (pre-existing)
+            write_file(tmp, "docs/development/stale-task/intake.json",
+                       '{"task_type": "feature"}')
+            lib.write_tree_baseline("sess-steer")
+            # this session starts its own task
+            write_file(tmp, "docs/development/current/intake.json",
+                       '{"task_type": "feature"}')
+            steer = gate.stage_steer({"session_id": "sess-steer"})
+            check("steer_session_scoped",
+                  "current" in steer and "stale-task" not in steer, steer)
+            check("steer_no_worktree_advice", "worktree" not in steer, steer)
+            # session touching two slugs -> the multi-feature warning (no worktree)
+            write_file(tmp, "docs/development/second/intake.json",
+                       '{"task_type": "feature"}')
+            steer = gate.stage_steer({"session_id": "sess-steer"})
+            check("steer_multi_warns",
+                  "несколько активных фич" in steer and "worktree" not in steer, steer)
+            # no baseline -> today's global behavior (warning on 3 slugs)
+            steer = gate.stage_steer({"session_id": "no-baseline"})
+            check("steer_no_baseline_global", "несколько активных фич" in steer, steer)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
@@ -625,6 +701,8 @@ def main():
     test_spec_structure_session_scoped()
     test_spec_structure_bug_continuation()
     test_vdo_session_scoped_and_parking()
+    test_build_verdict_repro_session_scoped()
+    test_context_inject_session_steer()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 

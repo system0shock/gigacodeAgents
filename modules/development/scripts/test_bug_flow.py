@@ -994,7 +994,7 @@ def main():
     gverdict = load_gate("gate_verdict")
 
     def run_verdict(tmp, slugs, changed):
-        gverdict._active_slugs = lambda: slugs
+        gverdict._active_slugs = lambda session_id="": slugs
         gverdict._lib.changed_code_files = lambda paths=None: changed
         gverdict._lib.code_tree = lambda paths=None: {p: "x" for p in changed}
         return gverdict.run({"hook_event_name": "Stop", "session_id": "t"})

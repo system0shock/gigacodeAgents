@@ -79,23 +79,29 @@ def changes_line():
     return "Active OpenSpec changes: " + (", ".join(changes) if changes else "none") + "."
 
 
-def stage_steer():
+def stage_steer(event):
     """Stage-aware steering: detect the active slug's current stage and inject a
     short, directive prompt that names what to do NOW and what NOT to write next.
     Returns "" when there is no active task or stages.json is unreadable. Uses
     _stage.current_stage() (the projection's read-model) so the gate, projection
-    and injector share one definition of "current stage"."""
+    and injector share one definition of "current stage". Session-scoped
+    (dirty-tree deadlock fix): in a dirty tree the steer sees only the slugs
+    THIS session touched — pre-existing stale tasks must not drown the steering
+    in a multi-feature warning (and there is no worktree to split into on some
+    harnesses)."""
     try:
-        slugs = _stage.active_slugs()
+        session_id = str((event or {}).get("session_id", "") or "")
+        slugs = _stage.session_active_slugs(session_id)
     except Exception:
         return ""
     if not slugs:
         return ""
     slug = sorted(slugs)[0]
     if len(slugs) > 1:
-        return ("ВНИМАНИЕ: в дереве несколько активных фич (%s). Один worktree = "
-                "одна фича. Не начинай новую работу — заверши или приостанови "
-                "текущую, либо попроси человека разделить их по git worktree."
+        return ("ВНИМАНИЕ: эта сессия задела несколько активных фич (%s). Одна "
+                "задача = один флоу: не начинай новую работу — заверши или "
+                "приостанови текущую (человек может закоммитить/припарковать "
+                "артефакты другой задачи, напр. в docs/development/_paused/)."
                 % ", ".join(sorted(slugs)))
     try:
         doc = _stage.load_doc()
@@ -202,7 +208,7 @@ def run(event):
         return {"decision": "allow",
                 "additionalContext": "\n\n".join(part for part in parts if part)}
     if name == "UserPromptSubmit":
-        steer = stage_steer()
+        steer = stage_steer(event)
         # lstrip: a slash command preceded by accidental whitespace still counts
         prompt = str(event.get("prompt", "")).lstrip()
         parts = []

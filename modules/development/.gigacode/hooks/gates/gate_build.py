@@ -16,7 +16,10 @@ import _lib
 
 
 def run(event):
-    if not _lib.changed_code_files():
+    # Session-scoped trigger (dirty-tree deadlock fix): pre-existing dirt must
+    # not engage the build on every Stop of an unrelated session.
+    session_id = str((event or {}).get("session_id", "") or "")
+    if not _lib.session_filter(_lib.changed_code_files(), session_id):
         return {"decision": "allow"}
     config = _lib.load_quality_gates().get("build") or {}
     command = (config.get("command") or "").strip()
