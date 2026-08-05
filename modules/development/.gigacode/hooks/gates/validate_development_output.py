@@ -27,19 +27,22 @@ import _stage
 PLACEHOLDER_RE = re.compile(r"\b(TODO|TBD|FIXME)\b", re.IGNORECASE)
 
 
-def discovered_task_dirs():
-    """docs/development/<slug>/ dirs that are part of the CURRENT change.
-
-    Only dirs with an uncommitted change under them are validated. A stale or
-    already-completed task's artifacts (e.g. a legacy dir whose prose contains
-    TODO) must not block every future Stop in the repo — scanning ALL dirs on
-    disk was a false-block + protection-budget burn (red-team #15)."""
+def discovered_task_dirs(dirty_paths):
+    """docs/development/<slug>/ dirs that are part of the CURRENT change --
+    the given dirty path set (the session delta when a baseline exists; the
+    full dirty set otherwise). A stale or already-completed task's artifacts
+    must not block every future Stop in the repo (red-team #15). Slug names
+    starting with '_' are parking/storage dirs (e.g. _paused), NEVER tasks:
+    2026-08-05 incident -- moving stale artifacts into _paused made the
+    validator demand artifacts from a phantom task and re-block Stop."""
     base = os.path.join(_lib.root(), "docs", "development")
     slugs, seen = [], set()
-    for p in _lib.git_changed_paths():
+    for p in dirty_paths:
         norm = p.replace("\\", "/")
         if norm.startswith("docs/development/"):
             slug = norm[len("docs/development/"):].split("/", 1)[0]
+            if slug.startswith("_"):
+                continue
             if slug and slug not in seen and os.path.isdir(os.path.join(base, slug)):
                 seen.add(slug)
                 slugs.append(slug)
@@ -69,20 +72,22 @@ def _verdict_pass(slug):
         return False
 
 
-def _prod_changed():
-    """Changed code minus test files (quality-gates test_globs): for a bug
-    Tier 0/1 slug the repro-stage turn changes ONLY tests, and that turn owes
-    no journal/verification yet — the fix does not exist (P-A: never demand a
-    stage-locked artifact early). Production changes keep the full demand."""
+def _prod_changed(session_id):
+    """Changed code minus test files (quality-gates test_globs), scoped to the
+    session (see run): for a bug Tier 0/1 slug the repro-stage turn changes
+    ONLY tests, and that turn owes no journal/verification yet -- the fix does
+    not exist (P-A: never demand a stage-locked artifact early)."""
     test_globs = _lib.load_quality_gates().get("test_globs") or []
-    return [p for p in _lib.changed_code_files()
+    return [p for p in _lib.session_filter(_lib.changed_code_files(), session_id)
             if not _lib.matches_globs(p, test_globs)]
 
 
 def run(event):
-    task_dirs = discovered_task_dirs()
-    code_changed = bool(_lib.changed_code_files())
-    prod_changed = bool(_prod_changed())
+    session_id = str(event.get("session_id", "") or "")
+    dirty = _lib.session_filter(_lib.git_changed_paths(), session_id)
+    task_dirs = discovered_task_dirs(dirty)
+    code_changed = bool(_lib.session_filter(_lib.changed_code_files(), session_id))
+    prod_changed = bool(_prod_changed(session_id))
 
     # Trigger off disk/working tree, not the message.
     if not task_dirs and not code_changed:

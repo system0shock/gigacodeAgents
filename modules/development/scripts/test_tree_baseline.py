@@ -574,6 +574,41 @@ def test_spec_structure_bug_continuation():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_vdo_session_scoped_and_parking():
+    g = load_gate("validate_development_output")
+    lib = load_gate("_lib")
+    # Stale task dir without verification.md + pre-existing prod code:
+    # with a baseline the session owes nothing -> allow.
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "docs/development/old-task/journal.md", "old work\n")
+            write_file(tmp, "src/prod.kt", "class P\n")
+            lib.write_tree_baseline("sess-vdo")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-vdo"})
+            check("vdo_preexisting_allow", out["decision"] == "allow", out)
+            # No baseline -> today's block (missing verification.md).
+            out = g.run({"hook_event_name": "Stop", "session_id": "no-baseline"})
+            check("vdo_no_baseline_block", out["decision"] == "block", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # _paused is a parking dir, never a task (2026-08-05 incident).
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            lib.write_tree_baseline("sess-parked")
+            write_file(tmp, "docs/development/_paused/journal.md", "parked\n")
+            write_file(tmp, "src/new.kt", "class N\n")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-parked"})
+            check("vdo_paused_not_a_task",
+                  out["decision"] == "allow"
+                  or "_paused" not in out.get("reason", ""), out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
@@ -589,6 +624,7 @@ def main():
     test_stop_session_out_of_scope_blocks()
     test_spec_structure_session_scoped()
     test_spec_structure_bug_continuation()
+    test_vdo_session_scoped_and_parking()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 
