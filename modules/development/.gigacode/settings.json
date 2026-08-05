@@ -116,7 +116,7 @@
           {
             "type": "command",
             "command": "node .gigacode/hooks/run-hook.cjs --event Stop",
-            "timeout": 630000
+            "timeout": 1350000
           }
         ]
       }

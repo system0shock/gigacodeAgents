@@ -88,6 +88,13 @@ def _validate(slug, data):
     module = _resolve_module(slug, data)
     intake = _intake_modules(slug)
     test_cfg = _lib.test_config()
+    test_globs = _lib.load_quality_gates().get("test_globs") or []
+    normalized_files = [f.strip().replace("\\", "/") for f in files]
+    if (isinstance(test_globs, list) and test_globs
+            and not all(_lib.matches_globs(path, test_globs)
+                        for path in normalized_files)):
+        return None, ("repro-request.json: every test_files path must match "
+                      "quality-gates.json test_globs")
     if module is None and len(intake) > 1 and _lib.reactor_modules(test_cfg):
         return None, ("repro-request.json: intake.modules has %d entries (%s); "
                       "declare which one in the \"module\" field"
@@ -97,7 +104,7 @@ def _validate(slug, data):
         return None, ("repro-request.json: module \"%s\" is not in "
                       "quality-gates.json reactor.modules" % module)
     return ({"test_id": test_id.strip(),
-             "test_files": [f.strip().replace("\\", "/") for f in files],
+             "test_files": normalized_files,
              "module": module}, None)
 
 

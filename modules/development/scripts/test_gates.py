@@ -254,6 +254,19 @@ def test_context_inject_steers():
                   "root_cause_status, repro_status, scope_globs, modules" in ctx, ctx)
             check("intake_steer_confirm_cmd", "confirm.py intake widget" in ctx, ctx)
 
+            # Tier 0/1 bugs continue through repro, not OpenSpec. The intake
+            # steer must not ask the model to create a proposal that Stop gates
+            # would later treat as an active change.
+            orig_flow_profile = gate._stage.flow_profile
+            gate._stage.flow_profile = lambda slug: ("bug", 0)
+            try:
+                ctx, _ = ctx_for("intake")
+                check("tier0_intake_steer_no_proposal",
+                      "И напиши openspec/changes/" not in ctx, ctx)
+                check("tier0_intake_steer_repro", "repro-request.json" in ctx, ctx)
+            finally:
+                gate._stage.flow_profile = orig_flow_profile
+
             # contract: design+tasks ownership, no more "don't write proposal".
             ctx, _ = ctx_for("contract")
             check("contract_steer_design", "design.md" in ctx, ctx)
@@ -566,6 +579,25 @@ def test_build():
         check("build_timeout_note",
               result["decision"] == "allow"
               and "таймаут" in result.get("additionalContext", ""), result)
+
+
+def test_stop_timeout_budget():
+    """The client-level Stop timeout must cover both sequential long gates.
+
+    This validates the parsed hook configuration, rather than a source-text
+    fragment: a build at its allowed ceiling is followed by a full verdict
+    suite in the same router invocation.
+    """
+    with open(os.path.join(ROOT, ".gigacode", "settings.json"), encoding="utf-8") as handle:
+        settings = json.load(handle)
+    stop_hooks = settings.get("hooks", {}).get("Stop", [])
+    command_hooks = [hook for group in stop_hooks for hook in group.get("hooks", [])
+                     if hook.get("type") == "command"]
+    timeout_ms = command_hooks[0].get("timeout", 0) if command_hooks else 0
+    sequential_budget_ms = (620 + 620) * 1000
+    check("stop_timeout_covers_build_then_verdict",
+          isinstance(timeout_ms, int) and timeout_ms > sequential_budget_ms,
+          {"timeout_ms": timeout_ms, "required_over": sequential_budget_ms})
 
 
 def test_clean_code():
@@ -1109,6 +1141,7 @@ def main():
     test_spec_structure()
     test_lint()
     test_build()
+    test_stop_timeout_budget()
     test_clean_code()
     test_existing_code()
     test_flow_integrity()

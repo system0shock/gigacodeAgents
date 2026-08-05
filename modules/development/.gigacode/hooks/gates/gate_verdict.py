@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
 import _stage
 
-VERDICT_TIMEOUT_CEILING = 620  # below the 630s Stop hook timeout (as gate_build)
+VERDICT_TIMEOUT_CEILING = 620  # outer Stop budget also covers gate_build before this
 
 
 def _active_slugs():

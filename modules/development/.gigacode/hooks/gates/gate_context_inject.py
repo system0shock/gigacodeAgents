@@ -117,6 +117,18 @@ def stage_steer():
                     "intake %s. НЕ пиши contract.json до подтверждения."
                     % (slug, slug, slug))
         return ""
+    task_type, tier = _stage.flow_profile(slug)
+    if current == "intake" and task_type == "bug" and tier is not None and tier <= 1:
+        return ("СТЕЕР: ты на стадии intake для bug Tier %s '%s'. Заполни "
+                "docs/development/%s/intake.json (repro, expected, actual, "
+                "severity, understanding + expected_basis, expected_ref, "
+                "behavior_change, root_cause_status, repro_status, scope_globs, "
+                "modules). ПОСЛЕ — ЗАВЕРШИ ХОД — человек подтвердит: python "
+                ".gigacode/hooks/confirm.py intake %s. После подтверждения "
+                "следующая стадия — repro: напиши падающий регрессионный тест "
+                "и docs/development/%s/repro-request.json. НЕ создавай OpenSpec "
+                "proposal.md и НЕ трогай прод-код."
+                % (tier, slug, slug, slug, slug))
     steer = {
         "intake": ("СТЕЕР: ты на стадии intake для '%s'. Заполни "
                    "docs/development/%s/intake.json (task_type для feature; "

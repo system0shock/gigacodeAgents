@@ -414,9 +414,27 @@ def main():
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_notred", fact["result"] == "not-red", fact)
 
+    # T3b2: a production file cannot be declared as a regression-test witness.
+    # Without this validation, the intentionally failing command below would
+    # mint a red fact even though no test file was named.
+    PROD_REQ = json.dumps({"test_id": "CartRegressionTest",
+                           "test_files": ["src/main/java/CartService.java"]})
+    tmp = make_root(STAGES_FULL_BUG, files={
+        ".gigacode/quality-gates.json": QG_RED,
+        "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
+        "docs/development/b0/repro-request.json": PROD_REQ,
+        "src/main/java/CartService.java": "class CartService {}\n"})
+    with root_at(tmp):
+        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro.run(stop_event())
+        fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
+        check("grepro_prod_file_rejected", fact["result"] == "error", fact)
+        check("grepro_prod_file_names_test_globs", "test_globs" in fact["note"], fact)
+
     # T3c no single_command configured -> explicit error fact naming the key
     tmp = make_root(STAGES_FULL_BUG, files={
-        ".gigacode/quality-gates.json": json.dumps({"test": {"command": "x"}}),
+        ".gigacode/quality-gates.json": json.dumps({
+            "test": {"command": "x"}, "test_globs": ["**/src/test/**"]}),
         "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK),
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
