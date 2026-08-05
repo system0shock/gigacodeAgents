@@ -659,6 +659,10 @@ def main():
         "New-Item -Path .gigacode/x -ItemType File",
         "python -c \"open('.gigacode/x','w')\"",
         "python3 -c \"import os; os.remove('.git/index')\"",
+        # Machine-owned proof paths need the same loose interpreter catch-all:
+        # exact destination parsing cannot see paths embedded in source strings.
+        "python -c \"open('docs/development/demo/repro.json','w')\"",
+        "node -e \"require('fs').writeFileSync('docs/development/demo/apply-ready.json','{}')\"",
         "chmod -R 777 .gigacode",
         "tar czf b.tgz .git",
         "install evil .gigacode/settings.json",

@@ -129,6 +129,18 @@ def stage_steer():
                 "и docs/development/%s/repro-request.json. НЕ создавай OpenSpec "
                 "proposal.md и НЕ трогай прод-код."
                 % (tier, slug, slug, slug, slug))
+    if current == "intake" and task_type == "bug" and tier == 2:
+        return ("СТЕЕР: ты на стадии intake для bug Tier 2 '%s'. Заполни "
+                "docs/development/%s/intake.json (repro, expected, actual, "
+                "severity, understanding + expected_basis, expected_ref, "
+                "behavior_change, root_cause_status, repro_status, scope_globs, "
+                "modules). ПОСЛЕ — ЗАВЕРШИ ХОД — человек подтвердит: python "
+                ".gigacode/hooks/confirm.py intake %s. После подтверждения "
+                "следующая стадия — contract: в новом ходе заморозь scope в "
+                "contract.json и создай полный OpenSpec change. До подтверждения "
+                "НЕ создавай OpenSpec proposal.md/design.md/tasks.md, "
+                "contract.json и НЕ трогай прод-код."
+                % (slug, slug, slug))
     steer = {
         "intake": ("СТЕЕР: ты на стадии intake для '%s'. Заполни "
                    "docs/development/%s/intake.json (task_type для feature; "

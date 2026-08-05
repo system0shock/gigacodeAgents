@@ -264,6 +264,13 @@ def test_context_inject_steers():
                 check("tier0_intake_steer_no_proposal",
                       "И напиши openspec/changes/" not in ctx, ctx)
                 check("tier0_intake_steer_repro", "repro-request.json" in ctx, ctx)
+
+                gate._stage.flow_profile = lambda slug: ("bug", 2)
+                ctx, _ = ctx_for("intake")
+                check("tier2_intake_steer_no_proposal_now",
+                      "И напиши openspec/changes/" not in ctx, ctx)
+                check("tier2_intake_steer_defers_contract",
+                      "следующая стадия — contract" in ctx, ctx)
             finally:
                 gate._stage.flow_profile = orig_flow_profile
 

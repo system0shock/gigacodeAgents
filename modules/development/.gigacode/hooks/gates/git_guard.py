@@ -77,6 +77,13 @@ MACHINE_OWNED_RE = re.compile(
 # from matching, so reads/writes of unrelated dot-names are unaffected.
 SELF_PROTECT_LOOSE = re.compile(r"\.gigacode(?![A-Za-z0-9_])", re.IGNORECASE)
 GIT_DIR_LOOSE = re.compile(r"\.git(?![A-Za-z0-9_])", re.IGNORECASE)
+# Machine-owned paths can be embedded inside interpreter source tokens rather
+# than appear as a clean shell destination. Keep this deliberately loose for
+# non-read-only commands, while rejecting filename continuations such as
+# `repro.json.bak` that are not proof artifacts.
+MACHINE_OWNED_LOOSE = re.compile(
+    r"docs/development/[^/\s\"']+/(verdict|repro|apply-ready)\.json"
+    r"(?![A-Za-z0-9_.-])", re.IGNORECASE)
 # Mirror of gate_spec_structure.DENY_RE so shell-redirection writes to openspec
 # truth are caught here too (gate_spec_structure only sees WriteFile/Edit).
 OPENSPEC_TRUTH_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
@@ -889,10 +896,11 @@ def _self_protect_catch_all(prog, leaf):
         return ""
     for tok in leaf[1:]:
         t = _sq(tok).replace("\\", "/")
-        if SELF_PROTECT_LOOSE.search(t) or GIT_DIR_LOOSE.search(t):
+        if (SELF_PROTECT_LOOSE.search(t) or GIT_DIR_LOOSE.search(t)
+                or MACHINE_OWNED_LOOSE.search(t)):
             return (f"Blocked command '{prog}' that references an enforcement/.git "
-                    "path. Enforcement files are edited only via an out-of-band "
-                    "human workflow.")
+                    "or machine-owned path. Enforcement and proof files are "
+                    "written only by their trusted workflow.")
     return ""
 
 
