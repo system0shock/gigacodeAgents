@@ -126,14 +126,50 @@ def _materialize_apply_ready(slug, state):
     os.replace(tmp, out)
 
 
-def _stop_invariant():
+def _tree_diagnostics(current, delta, changed, active, has_baseline,
+                      foreign_count=0):
+    """One-line tree state for Stop block reasons and the journal: counts +
+    sample paths, so a human can tell pre-existing dirt from this session's
+    changes without running git themselves (incident triage)."""
+    untracked_total = sum(1 for xy, _p in _lib.git_status_entries() if xy == "??")
+    pre = len(current) - len(delta) if has_baseline else 0
+    line = ("Диагностика дерева: dirty=%d (untracked=%d), pre-existing=%d, "
+            "delta сессии=%d (code=%d, вне scope=%d), активные слаги: %s"
+            % (len(current), untracked_total, pre, len(delta), len(changed),
+               foreign_count, ", ".join(sorted(active)) or "(нет)"))
+    if delta:
+        line += "; примеры delta: " + ", ".join(delta[:3])
+    return line
+
+
+def _stop_invariant(event):
     """Channel-INDEPENDENT enforcement at Stop: derive the flow's truth from the
     working tree, not from a tool call. Closes the gap that gate_stage_order's
     PreToolUse path only sees file-tool writes — a shell write (echo > artifact)
     slips past it. Here a present stage artifact whose entry_requires are unmet,
     or changed source code without an approved contract covering it, blocks Stop —
-    so the flow cannot be COMPLETED out of order regardless of write channel."""
-    active = _stage.active_slugs()
+    so the flow cannot be COMPLETED out of order regardless of write channel.
+
+    Session scoping (dirty-tree deadlock fix, 2026-08-05): enforcement covers
+    only THIS session's changes — the dirty set diffed against the SessionStart
+    tree baseline (gate_tree_baseline / _lib.session_filter). Dirt that
+    pre-existed the session (other features' artifacts, stale tasks, untracked
+    leftovers) is foreign and cannot deadlock this flow; everything the session
+    itself changes stays fully governed — the trigger is still the real tree,
+    never the agent's message (anti-flow-theater holds). No baseline -> full
+    dirty set, i.e. today's behavior (fail-safe)."""
+    session_id = str((event or {}).get("session_id", "") or "")
+    current = _lib.git_changed_paths()
+    delta = _lib.session_filter(current, session_id)
+    has_baseline = _lib.load_tree_baseline(session_id) is not None
+    # TWO activity sets: session-active slugs (this session touched their
+    # artifacts) carry the artifact-ordering/red-evidence/apply-ready checks —
+    # a stale task's premature artifacts must not block every Stop. The
+    # contract-scope union uses the GLOBAL active set: a multi-session task's
+    # approved contract (artifacts pre-existing, this session only changes
+    # code) must still cover this session's in-scope code.
+    active = _stage.session_active_slugs(session_id)
+    active_all = _stage.active_slugs()
     ar_cache = {}
 
     def apply_ready_cached(slug):
@@ -172,29 +208,41 @@ def _stop_invariant():
             except ValueError as exc:
                 bad.append("предикат стадии '%s' сломан: %s" % (st.get("id"), exc))
     # Source-ordering (closes the WI-8 deferral): changed product code requires a
-    # complete, approved contract whose scope covers it.
-    changed = _lib.changed_code_files()
+    # complete, approved contract whose scope covers it. SESSION-SCOPED: only
+    # this session's changes are governed (see docstring).
+    changed = _lib.session_filter(_lib.changed_code_files(), session_id)
+    oos = []
     if changed:
         union, approved = [], False
-        for slug in active:
+        for slug in sorted(active_all):
             sg, ok = _approved_contract_scope(slug, cfg)
             if ok:
                 union.extend(sg)
                 approved = True
         if not approved:
-            bad.append("СТРУКТУРНАЯ ОСТАНОВКА. Изменён код (%d файлов), но нет "
-                       "полного одобренного contract.json. У тебя ДВА пути: "
-                       "(1) если правки преждевременны — откатить их "
-                       "(git checkout -- <files>), тогда ход завершится в "
-                       "ожидании, и человек подтвердит контракт потом; "
-                       "(2) если контракта ещё нет — напиши contract.json и "
-                       "ЗАВЕРШИ ХОД (человек подтвердит: python "
-                       ".gigacode/hooks/confirm.py contract <slug>). НЕ пиши "
-                       "код до одобрения контракта." % len(changed))
+            names = (", ".join(sorted(active)) or ", ".join(sorted(active_all))
+                     or "(нет активной задачи)")
+            bad.append("СТРУКТУРНАЯ ОСТАНОВКА. Изменён код (%d файлов) в этой "
+                       "сессии, но нет полного одобренного contract.json "
+                       "(активные задачи: %s). У тебя ДВА пути: (1) если правки "
+                       "преждевременны — дождись одобрения контракта; откат "
+                       "выполняет человек ВНЕ сессии (агенту git-откат "
+                       "запрещён git_guard); (2) если контракта ещё нет — "
+                       "напиши contract.json и ЗАВЕРШИ ХОД (человек подтвердит: "
+                       "python .gigacode/hooks/confirm.py contract <slug>). "
+                       "НЕ пиши код до одобрения контракта." % (len(changed), names))
         else:
             oos = [p for p in changed if not _lib.matches_globs(p, union)]
             if oos:
-                bad.append("код вне scope контракта: " + ", ".join(oos[:4]))
+                # Everything in the session delta changed AFTER SessionStart,
+                # so the session owns it. This is the channel-independent
+                # backstop for shell writes that gate_scope_guard cannot see.
+                bad.append("код вне scope одобренного контракта: "
+                           + ", ".join(oos[:4])
+                           + " — эти файлы изменила ЭТА сессия. Либо расширь "
+                           "scope (человек снимает заморозку контракта и "
+                           "пере-подтверждает), либо человек откатывает их ВНЕ "
+                           "сессии (агенту git-откат запрещён git_guard)")
         # Spec 2026-07-05 §3.3/§3.7: bug Tier 0/1 red-evidence + Tier 0 cap.
         # Demanded only once production code HAS changed (the fix started) —
         # a clean repro-stage turn ends without it (P-A: never demand a
@@ -203,14 +251,6 @@ def _stop_invariant():
         prod = [p for p in changed if not _lib.matches_globs(p, test_globs)]
         impl_st = _implement_stage(stages)
         # apply-ready (Task 4): "a plan must exist before code" made real.
-        # An openspec-flow slug (feature, or bug Tier 2 -- both author a real
-        # openspec change) with changed production code inside its OWN
-        # approved contract scope must have an apply-ready openspec change
-        # (a valid tasks.md), or Stop blocks. Bug Tier 0/1 has no openspec
-        # change at all -- red-fact (below) gates it instead, so it is
-        # excluded by is_openspec_flow before marker_valid/scope is even
-        # consulted. Reuses `prod`/`cfg` already derived above -- no extra
-        # git call (channel-independent contract).
         if prod:
             for slug in sorted(active):
                 ttype, tier = _stage.flow_profile(slug)
@@ -232,11 +272,6 @@ def _stop_invariant():
             if ttype != "bug" or tier is None or tier > 1:
                 continue
             if prod:
-                # I3 (final-review fix): evaluate the FULL implement
-                # entry_requires (red_fact +, for Tier 1, file_exists
-                # diagnosis.md via entry_requires_overrides) — not a
-                # hardcoded red_fact-only predicate, which let a Tier 1 bug
-                # reach delivery without diagnosis.md ever being checked.
                 if impl_st is None:
                     bad.append(
                         "RED-ЭВИДЕНС: 'implement' стадия отсутствует в "
@@ -259,8 +294,8 @@ def _stop_invariant():
                             "нужен diagnosis.md (RCA: причинность, почему код "
                             "неверен, что не должно сломаться); либо человек "
                             "подтверждает exception-код в intake. "
-                            "Преждевременный фикс откати (git checkout -- "
-                            "<files>)"
+                            "Преждевременный фикс откатывает человек ВНЕ сессии "
+                            "(агенту git-откат запрещён git_guard)"
                             % (len(prod), slug, ", ".join(unmet), slug))
             cap = doc.get("bug_tier0_max_files", 5)
             if tier == 0 and isinstance(cap, int) and cap > 0 and len(prod) > cap:
@@ -272,11 +307,7 @@ def _stop_invariant():
                     "перевзведёт intake-чекпоинт (подтвердит человек)"
                     % (len(prod), cap))
     # Task 5: materialize the read-model artifact for every openspec-flow slug
-    # with an approved contract, INDEPENDENT of changed/prod/bad above -- so
-    # the observer can show "plan ready for implement" as soon as the contract
-    # is confirmed, not only once code has started changing. A side-effect
-    # that runs before every exit path (both block and allow) and never
-    # affects the verdict itself (write failure is swallowed).
+    # with an approved contract, INDEPENDENT of changed/prod/bad above.
     for slug in sorted(active):
         ttype, tier = _stage.flow_profile(slug)
         if not (ttype == "feature" or (ttype == "bug" and tier == 2)):
@@ -289,10 +320,13 @@ def _stop_invariant():
         except OSError:
             pass  # observer read-model write failure must not affect Stop
     if bad:
+        diag = _tree_diagnostics(current, delta, changed, active, has_baseline,
+                                 len(oos))
+        _lib.journal_note("gate_stage_order", "stop_block_diagnostics: " + diag)
         return {"decision": "block", "reason": (
             "Stop: порядок флоу нарушен (возможна запись мимо стопов, напр. через "
             "shell): " + " | ".join(bad[:4]) + ". Приведи стадии/одобрения в "
-            "порядок или удали преждевременные артефакты. " + ESCAPE)}
+            "порядок или удали преждевременные артефакты. " + diag + ". " + ESCAPE)}
     return {"decision": "allow"}
 
 
@@ -340,7 +374,7 @@ def _red_guard(path, doc, cfg):
 
 def run(event):
     if event.get("hook_event_name") == "Stop":
-        return _stop_invariant()
+        return _stop_invariant(event)
     path = _stage.norm(_lib.path_from_event(event))
     if not path:
         return {"decision": "allow"}

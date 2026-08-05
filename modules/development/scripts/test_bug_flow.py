@@ -383,7 +383,7 @@ def main():
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
         # active_slugs needs git; monkeypatch the module's _stage.active_slugs
-        grepro._active_bug_slugs = lambda: ["b0"]  # see Step 3: seam for tests
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]  # see Step 3: seam for tests
         out = grepro.run(stop_event())
         check("grepro_allow", out["decision"] == "allow")
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
@@ -397,7 +397,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_notred", fact["result"] == "not-red", fact)
@@ -409,7 +409,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_nocmd", fact["result"] == "error"
@@ -430,7 +430,7 @@ def main():
         "docs/development/b0/repro.json": json.dumps(RED7),
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_idempotent", fact["exit_code"] == 7, fact)
@@ -440,7 +440,7 @@ def main():
         ".gigacode/quality-gates.json": QG_RED,
         "docs/development/f0/intake.json": json.dumps({"task_type": "feature"})})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["f0"]
+        grepro._active_bug_slugs = lambda session_id="": ["f0"]
         grepro.run(stop_event())
         check("grepro_feature_noop",
               not os.path.exists(os.path.join(tmp, "docs", "development", "f0", "repro.json")))
@@ -452,7 +452,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         # monkeypatch run_command to simulate signal-kill (rc -9); accepts
         # **kw since Task 6's produce_for now always passes cwd=/env=
         orig_run_command = grepro._lib.run_command
@@ -493,7 +493,7 @@ def main():
         # NOTE: src/test/java/GhostTest.java is deliberately NOT written --
         # the declared test file does not exist on disk.
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         calls = []
         orig_run_command = grepro._lib.run_command
         try:
@@ -526,7 +526,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ_ABSENT,
         "docs/development/b0/repro.json": STALE_ABSENT_RED})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         req = grepro._declared("b0")
         check("fact_fresh_rejects_absent", grepro._fact_fresh("b0", req) is False)
         grepro.run(stop_event())
@@ -554,7 +554,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ_NO_MODULE,
         "web/src/test/WebTest.java": "class WebTest {}\n"})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("repro_module_env_applied", fact["result"] == "not-red", fact)
@@ -576,7 +576,7 @@ def main():
             dict(BUG_INTAKE_OK, modules=["web", "core"])),
         "docs/development/b0/repro-request.json": REQ_AMBIGUOUS})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("invalid_repro_error", fact["result"] == "error", fact)
@@ -590,7 +590,7 @@ def main():
         "docs/development/b0/intake.json": json.dumps(BUG_INTAKE_OK)})
         # NOTE: docs/development/b0/repro-request.json deliberately not written
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         check("absent_repro_noop",
               not os.path.exists(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
@@ -605,7 +605,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("not_red_structured", fact["result"] == "not-red"
@@ -624,7 +624,7 @@ def main():
         "docs/development/b0/repro-request.json": REQ,
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("flat_no_reactor_no_ambiguity_error", fact["result"] != "error", fact)
@@ -644,7 +644,7 @@ def main():
         "docs/development/b0/repro.json": RED,  # legacy shape: no "module" key
         "src/test/java/CartRegressionTest.java": TEST_SRC})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         req = grepro._declared("b0")
         check("legacy_fact_fresh_direct", grepro._fact_fresh("b0", req) is True, req)
         grepro.run(stop_event())
@@ -654,7 +654,7 @@ def main():
 
     # T4: red-evidence enforcement, tier0 diff cap, vdo repro-awareness
     def patch_git(gate, changed, slugs):
-        gate._lib.changed_code_files = lambda: changed
+        gate._lib.changed_code_files = lambda paths=None: changed
         gate._stage.active_slugs = lambda: set(slugs)
 
     BUG_FILES_APPROVED = {
@@ -770,7 +770,7 @@ def main():
     tmp = make_root(STAGES_FULL_BUG, files=dict(BUG_FILES_APPROVED, **{
         "src/test/java/CartRegressionTest.java": TEST_SRC}))
     with root_at(tmp):
-        vdo._lib.changed_code_files = lambda: ["src/test/java/CartRegressionTest.java"]
+        vdo._lib.changed_code_files = lambda paths=None: ["src/test/java/CartRegressionTest.java"]
         vdo._lib.git_changed_paths = lambda: [
             "docs/development/b0/repro-request.json",
             "src/test/java/CartRegressionTest.java"]
@@ -779,7 +779,7 @@ def main():
 
     # T4h vdo: bug tier0, PRODUCTION diff -> journal/verification demanded as before
     with root_at(make_root(STAGES_FULL_BUG, files=BUG_FILES_APPROVED)):
-        vdo._lib.changed_code_files = lambda: ["src/main/java/cart/CartService.java"]
+        vdo._lib.changed_code_files = lambda paths=None: ["src/main/java/cart/CartService.java"]
         vdo._lib.git_changed_paths = lambda: [
             "docs/development/b0/intake.json",
             "src/main/java/cart/CartService.java"]
@@ -863,7 +863,7 @@ def main():
     with root_at(tmp):
         confirm.write_approval("intake", "b0", via="test")
         gate = load_gate("gate_stage_order")
-        gate._lib.changed_code_files = lambda: ["src/test/java/CartRegressionTest.java"]
+        gate._lib.changed_code_files = lambda paths=None: ["src/test/java/CartRegressionTest.java"]
         gate._stage.active_slugs = lambda: {"b0"}
         out = gate.run({"hook_event_name": "Stop"})
         check("probeB_stop_no_oos_block",
@@ -995,8 +995,8 @@ def main():
 
     def run_verdict(tmp, slugs, changed):
         gverdict._active_slugs = lambda: slugs
-        gverdict._lib.changed_code_files = lambda: changed
-        gverdict._lib.code_tree = lambda: {p: "x" for p in changed}
+        gverdict._lib.changed_code_files = lambda paths=None: changed
+        gverdict._lib.code_tree = lambda paths=None: {p: "x" for p in changed}
         return gverdict.run({"hook_event_name": "Stop", "session_id": "t"})
 
     # T6a bug tier0, suite green, red-fact valid -> verdict pass + flow block

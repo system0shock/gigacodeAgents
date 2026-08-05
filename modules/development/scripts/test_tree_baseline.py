@@ -339,6 +339,188 @@ def test_integrity_excludes_state_dir():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+STOP_STAGES = {
+    "version": 1,
+    "intake_required": {"feature": []},
+    "contract_required": ["scope_globs", "modules"],
+    "stages": [
+        {"id": "intake", "order": 0,
+         "writes": ["docs/development/*/intake.json",
+                    "openspec/changes/*/proposal.md"],
+         "entry_requires": []},
+        {"id": "contract", "order": 1,
+         "writes": ["docs/development/*/contract.json",
+                    "openspec/changes/*/tasks.md"],
+         "entry_requires": [{"type": "approval", "stage": "intake"}]},
+        {"id": "implement", "order": 2, "writes": [],
+         "entry_requires": [{"type": "approval", "stage": "contract"}]},
+    ],
+}
+FEAT_INTAKE = json.dumps({"task_type": "feature"})
+CONTRACT_CARDS = json.dumps({"scope_globs": ["src/cards/**"], "modules": ["cards"]})
+
+
+def _stop_fixture(files=None, approvals=None):
+    """Git fixture: stages.json + files; everything stays UNCOMMITTED (dirty)
+    unless the test commits explicitly."""
+    tmp = make_dir()
+    gig = os.path.join(tmp, ".gigacode")
+    os.makedirs(gig)
+    with open(os.path.join(gig, "stages.json"), "w", encoding="utf-8") as h:
+        json.dump(STOP_STAGES, h)
+    for rel, content in (files or {}).items():
+        write_file(tmp, rel, content)
+    for stage, slug in (approvals or []):
+        ad = os.path.join(gig, "approvals", slug)
+        os.makedirs(ad, exist_ok=True)
+        with open(os.path.join(ad, stage + ".ok"), "w", encoding="utf-8") as h:
+            json.dump({"stage": stage, "slug": slug, "sha256_map": {}}, h)
+    git_init(tmp)
+    return tmp
+
+
+def _approval_bound(tmp, stage, slug):
+    """Rewrite the marker with a REAL sha256_map over the candidate artifacts
+    present on disk (mirror of confirm.write_approval)."""
+    import hashlib
+    candidates = {
+        "intake": ["docs/development/%s/intake.json"],
+        "contract": ["docs/development/%s/contract.json"],
+    }
+    smap = {}
+    for tmpl in candidates.get(stage, []):
+        rel = tmpl % slug
+        src = os.path.join(tmp, *rel.split("/"))
+        if os.path.isfile(src):
+            with open(src, "rb") as h:
+                smap[rel] = hashlib.sha256(h.read()).hexdigest()
+    ad = os.path.join(tmp, ".gigacode", "approvals", slug)
+    os.makedirs(ad, exist_ok=True)
+    with open(os.path.join(ad, stage + ".ok"), "w", encoding="utf-8") as h:
+        json.dump({"stage": stage, "slug": slug, "sha256_map": smap}, h)
+
+
+def test_stop_dirty_tree_no_deadlock():
+    """User scenario 1+2: session starts in a tree full of foreign dirt
+    (untracked code leftovers + a stale unclosed task). The session creates
+    only its own intake -> Stop must ALLOW."""
+    g = load_gate("gate_stage_order")
+    tmp = _stop_fixture(files={
+        # foreign untracked code leftovers (3531-file incident shape)
+        "scratch/leftover1.py": "x = 1\n",
+        "scratch/leftover2.kt": "class L\n",
+        # stale unclosed task with a premature contract artifact
+        "docs/development/stale-task/contract.json": CONTRACT_CARDS,
+        "openspec/changes/stale-openspec/tasks.md": "- [ ] old\n",
+    })
+    try:
+        with root_at(tmp):
+            lib = load_gate("_lib")
+            lib.write_tree_baseline("sess-dirty")
+            # the session's own first step: intake for a new slug
+            write_file(tmp, "docs/development/fresh-task/intake.json", FEAT_INTAKE)
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-dirty"})
+            check("dirty_tree_stop_allow", out["decision"] == "allow", out)
+            # same tree WITHOUT a baseline (fail-safe) still blocks (today)
+            out2 = g.run({"hook_event_name": "Stop", "session_id": "no-baseline"})
+            check("no_baseline_still_blocks", out2["decision"] == "block", out2)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_stop_premature_code_this_session_blocks():
+    """The session's OWN premature code (no approved contract) still blocks,
+    names the slug, and no longer recommends the git_guard-blocked checkout."""
+    g = load_gate("gate_stage_order")
+    tmp = _stop_fixture()
+    try:
+        with root_at(tmp):
+            lib = load_gate("_lib")
+            lib.write_tree_baseline("sess-pre")
+            # the session's own work: intake + premature code
+            write_file(tmp, "docs/development/fresh-task/intake.json", FEAT_INTAKE)
+            write_file(tmp, "src/cards/X.kt", "class X\n")  # premature code
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-pre"})
+            check("premature_code_block", out["decision"] == "block", out)
+            check("premature_names_slug", "fresh-task" in out["reason"], out["reason"])
+            check("no_checkout_advice", "git checkout" not in out["reason"], out["reason"])
+            check("diagnostics_present", "Диагностика дерева" in out["reason"], out["reason"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_stop_multisession_implement():
+    """Multi-session task: all artifacts pre-existing (baselined), this session
+    only changes in-scope code -> Stop must ALLOW (the approved contract comes
+    from the GLOBAL active set, not just session-touched artifacts)."""
+    g = load_gate("gate_stage_order")
+    tmp = _stop_fixture(files={
+        "docs/development/card/intake.json": FEAT_INTAKE,
+        "docs/development/card/contract.json": CONTRACT_CARDS,
+        "openspec/changes/card/tasks.md": "# Tasks\n\n- [ ] do it\n",
+        "src/cards/X.kt": "class X\n",
+    }, approvals=[("intake", "card"), ("contract", "card")])
+    try:
+        with root_at(tmp):
+            _approval_bound(tmp, "intake", "card")
+            _approval_bound(tmp, "contract", "card")
+            lib = load_gate("_lib")
+            lib.write_tree_baseline("sess-s2")
+            # session 2: only an in-scope code change, no artifact touched yet
+            write_file(tmp, "src/cards/X.kt", "class X { fun f() {} }\n")
+            os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+            try:
+                out = g.run({"hook_event_name": "Stop", "session_id": "sess-s2"})
+            finally:
+                os.environ.pop("OPENSPEC_BIN", None)
+            check("multisession_implement_allow", out["decision"] == "allow", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_stop_session_out_of_scope_blocks():
+    """Codex review #2: implement-phase session with an approved contract —
+    an out-of-scope code change made THIS session BLOCKS Stop (the session is
+    responsible for everything in its delta; the write-time scope_guard does
+    not see shell writes, so the Stop invariant stays the backstop)."""
+    g = load_gate("gate_stage_order")
+    tmp = _stop_fixture(files={
+        "docs/development/card/intake.json": FEAT_INTAKE,
+        "docs/development/card/contract.json": CONTRACT_CARDS,
+        "openspec/changes/card/tasks.md": "# Tasks\n\n- [ ] do it\n",
+        "src/cards/X.kt": "class X\n",
+    }, approvals=[("intake", "card"), ("contract", "card")])
+    try:
+        with root_at(tmp):
+            _approval_bound(tmp, "intake", "card")
+            _approval_bound(tmp, "contract", "card")
+            lib = load_gate("_lib")
+            lib.write_tree_baseline("sess-oos")
+            # this session writes an out-of-scope file
+            write_file(tmp, "src/other/Y.kt", "class Y\n")
+            os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+            try:
+                out = g.run({"hook_event_name": "Stop", "session_id": "sess-oos"})
+            finally:
+                os.environ.pop("OPENSPEC_BIN", None)
+            check("session_out_of_scope_block", out["decision"] == "block", out)
+            check("session_out_of_scope_named",
+                  "src/other/Y.kt" in out["reason"], out["reason"])
+            # in-scope change instead -> allow (same fixture, fresh baseline)
+            write_file(tmp, "src/cards/X.kt", "class X { fun f() {} }\n")
+            os.remove(os.path.join(tmp, "src", "other", "Y.kt"))
+            lib.write_tree_baseline("sess-inscope")
+            write_file(tmp, "src/cards/X.kt", "class X { fun g() {} }\n")
+            os.environ["OPENSPEC_BIN"] = os.path.join(tmp, "missing-openspec")
+            try:
+                out = g.run({"hook_event_name": "Stop", "session_id": "sess-inscope"})
+            finally:
+                os.environ.pop("OPENSPEC_BIN", None)
+            check("session_in_scope_allow", out["decision"] == "allow", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
@@ -348,6 +530,10 @@ def main():
     test_gate_tree_baseline_fail_open()
     test_router_config_registers_baseline_first()
     test_integrity_excludes_state_dir()
+    test_stop_dirty_tree_no_deadlock()
+    test_stop_premature_code_this_session_blocks()
+    test_stop_multisession_implement()
+    test_stop_session_out_of_scope_blocks()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 

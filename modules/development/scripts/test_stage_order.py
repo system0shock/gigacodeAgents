@@ -949,7 +949,7 @@ def test_apply_ready():
     orig_active = g._stage.active_slugs
 
     def patch_git(changed, slugs):
-        g._lib.changed_code_files = lambda: changed
+        g._lib.changed_code_files = lambda paths=None: changed
         g._stage.active_slugs = lambda: set(slugs)
 
     try:
