@@ -26,8 +26,11 @@ def run(event):
     session_id = str(event.get("session_id", "") or "")
     if not session_id or session_id == "default":
         return {"decision": "allow"}
-    _lib.write_tree_baseline(session_id)
-    _lib.prune_tree_baselines(keep=50)
+    try:
+        _lib.write_tree_baseline(session_id)
+        _lib.prune_tree_baselines(keep=50)
+    except OSError:
+        pass
     return {"decision": "allow"}
 
 

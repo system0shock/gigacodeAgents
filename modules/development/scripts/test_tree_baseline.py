@@ -271,6 +271,48 @@ def test_gate_tree_baseline():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_gate_tree_baseline_fail_open():
+    gate = load_gate("gate_tree_baseline")
+    original_write = gate._lib.write_tree_baseline
+    original_prune = gate._lib.prune_tree_baselines
+    calls = []
+    try:
+        def record_write(session_id):
+            calls.append(("write", session_id))
+
+        def record_prune(keep=50):
+            calls.append(("prune", keep))
+
+        gate._lib.write_tree_baseline = record_write
+        gate._lib.prune_tree_baselines = record_prune
+        out = gate.run({"hook_event_name": "SessionStart", "session_id": "sess-order"})
+        check("gate_write_before_prune",
+              calls == [("write", "sess-order"), ("prune", 50)], calls)
+        calls.clear()
+        gate.run({"hook_event_name": "SessionStart"})
+        gate.run({"hook_event_name": "SessionStart", "session_id": "default"})
+        check("gate_safe_noop_no_calls", calls == [], calls)
+
+        def fail_write(session_id):
+            raise OSError("write failed")
+
+        gate._lib.write_tree_baseline = fail_write
+        out = gate.run({"hook_event_name": "SessionStart", "session_id": "sess-write-fail"})
+        check("gate_write_failure_allows", out["decision"] == "allow", out)
+
+        gate._lib.write_tree_baseline = record_write
+
+        def fail_prune(keep=50):
+            raise OSError("prune failed")
+
+        gate._lib.prune_tree_baselines = fail_prune
+        out = gate.run({"hook_event_name": "SessionStart", "session_id": "sess-prune-fail"})
+        check("gate_prune_failure_allows", out["decision"] == "allow", out)
+    finally:
+        gate._lib.write_tree_baseline = original_write
+        gate._lib.prune_tree_baselines = original_prune
+
+
 def test_router_config_registers_baseline_first():
     with open(os.path.join(ROOT, ".gigacode", "hooks", "router.config.json"),
               encoding="utf-8") as handle:
@@ -303,6 +345,7 @@ def main():
     test_session_active_slugs()
     test_symlinked_module_root_paths()
     test_gate_tree_baseline()
+    test_gate_tree_baseline_fail_open()
     test_router_config_registers_baseline_first()
     test_integrity_excludes_state_dir()
     print(f"\nAll {PASSED} tree-baseline checks passed")
