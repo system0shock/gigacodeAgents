@@ -25,8 +25,8 @@ def run(event):
         return {"decision": "allow"}
     timeout = config.get("timeout_seconds", 600)
     timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
-    # ceiling below the 630s Stop hook timeout: past it the harness kills the
-    # router mid-build and the gate would block instead of advising
+    # Individual command ceiling. The outer Stop hook budget is deliberately
+    # larger because gate_verdict can run after this gate in the same router call.
     timeout = min(timeout, 620)
     rc, tail = _lib.run_command(command, timeout)
     if rc == -2:

@@ -4,8 +4,9 @@
 Registered once per event in .gigacode/settings.json. Matches routes in
 router.config.json, runs gate modules from gates/ in-process, aggregates
 decisions (block > ask > allow), journals every decision to
-.gigacode/logs/decisions.jsonl, and degrades repeated Stop blocks to a
-warning after the configured budget.
+.gigacode/logs/decisions.jsonl. Stop blocks are agent-fixable and PERSIST until
+fixed (no auto-degrade); a genuinely stuck gate is cleared by the human
+disableAllHooks escape hatch, not by outwaiting a budget.
 """
 import importlib.util
 import json
@@ -35,17 +36,100 @@ SEVERITY = {"allow": 0, "ask": 1, "block": 2}
 TOOL_NAME_MAP = {
     "run_shell_command": "Bash",
     "shell": "Bash",
+    # MCP servers expose their own shell tool ids (Serena: execute_shell_command).
+    # Map them to Bash so the safety_critical git_guard route fires — else a shell
+    # command via such a tool runs ZERO gates (force-push, .gigacode write, verdict
+    # forge all slip through).
+    "execute_shell_command": "Bash",
+    "run_command": "Bash",
+    "exec_command": "Bash",
     "write_file": "WriteFile",
     "replace": "Edit",
     "edit": "Edit",
     "edit_file": "Edit",
     "notebook_edit": "NotebookEdit",
+    # Symbol-level MCP servers (Serena) mutate files through their OWN tool ids,
+    # not write_file/replace. Map the MUTATORS to canonical write ids so the same
+    # PreToolUse gates (git_guard, gate_stage_order, gate_scope_guard) fire —
+    # else the agent could edit .gigacode or forge an approval marker via Serena.
+    # Read-only Serena tools (find_symbol, get_symbols_overview, read_file) are
+    # deliberately absent so they stay unmatched → allow (no over-block).
+    "replace_symbol_body": "Edit",
+    "insert_after_symbol": "Edit",
+    "insert_before_symbol": "Edit",
+    "replace_regex": "Edit",
+    "create_text_file": "WriteFile",
 }
+
+
+def normalize_tool_name(raw):
+    """Canonicalize a raw tool id. MCP runtimes prefix the id
+    (``mcp__serena__replace_symbol_body``, ``serena__...``, ``serena.replace``);
+    strip the prefix to the bare tool name before mapping. Unknown ids pass
+    through unchanged (unmatched → allow, as before)."""
+    raw = str(raw)
+    base = raw.split("__")[-1].rsplit(".", 1)[-1] if ("__" in raw or "." in raw) else raw
+    return TOOL_NAME_MAP.get(base, TOOL_NAME_MAP.get(raw, raw))
+
+
+# WI-2: every journal record carries session_id/feature/agent so the read-model
+# (projection/observer) can draw swimlanes, attribute per-agent activity, and
+# separate fan-out lines. Set once per run in main() from the event; empty
+# strings when unknown so the schema is stable. The feature (task slug) is
+# derived from the write path via config-declared patterns — the convention is
+# module-specific (dev: docs/development/<slug>; analytics: docs/features/<slug>),
+# so the shared router stays generic and reads `feature_patterns` from the config.
+_IDENTITY = {}
+_PATH_KEYS = ("path", "file_path", "filename", "notebook_path")
+
+
+def _event_path(event):
+    for key in _PATH_KEYS:
+        value = event.get(key)
+        if isinstance(value, str):
+            return value.replace("\\", "/")
+    tool_input = event.get("tool_input")
+    if isinstance(tool_input, dict):
+        for key in _PATH_KEYS:
+            value = tool_input.get(key)
+            if isinstance(value, str):
+                return value.replace("\\", "/")
+    return ""
+
+
+def _feature_of(event, feature_patterns):
+    path = _event_path(event)
+    if not path:
+        return ""
+    for pattern in feature_patterns or []:
+        try:
+            match = re.search(pattern, path, re.IGNORECASE)
+        except re.error:
+            continue  # a broken pattern must not break journaling
+        if match and match.groups():
+            return match.group(1)
+    return ""
+
+
+def identity_of(event, feature_patterns=()):
+    """WI-2 line identifiers: session_id + feature (task slug from the path via
+    config patterns) + agent (subagent type). Always present (empty when unknown)."""
+    sid = event.get("session_id")
+    agent = ""
+    for key in ("agent_type", "subagent_type", "agent_name"):
+        value = event.get(key)
+        if isinstance(value, str) and value:
+            agent = value
+            break
+    return {"session_id": sid if isinstance(sid, str) else "",
+            "feature": _feature_of(event, feature_patterns),
+            "agent": agent}
 
 
 def journal(record):
     try:
         os.makedirs(LOGS_DIR, exist_ok=True)
+        record = {**_IDENTITY, **record}  # WI-2 identity; record fields win on conflict
         record["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")  # FIX 7: timezone
         with open(JOURNAL_PATH, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -145,6 +229,12 @@ def apply_stop_budget(event_name, final, config, event):
     state[key] = count
     save_state(state)
     journal({"kind": "stop_block", "session": key, "count": count, "budget": budget})
+    if count >= budget:
+        final["reason"] = (final.get("reason", "") +
+            " | Бюджет Stop-блоков исчерпан (%d/%d): контекст мог разрастись — "
+            "зафиксируй краткий итог стадии в docs/development/<slug>/journal.md "
+            "и продолжай короткими шагами; человек может помочь через observer "
+            "(--confirm) или escape hatch." % (count, budget))
     return final
 
 
@@ -186,6 +276,16 @@ def decide(event, event_name, tool_name, config):
             journal({"kind": "gate", "event": event_name, "tool": tool_name,
                      "gate": gate_name, "decision": result["decision"],
                      "reason": result.get("reason", ""), "error": error})
+            if gate_name == "gate_scope_guard" and result["decision"] == "ask":
+                # P2.4: cache the overshoot count in router-state so gate_verdict
+                # reads a number instead of re-scanning the whole journal. Keyed
+                # by session (not feature: overshoot paths are product code where
+                # feature_patterns never match). Saturates at 10 — load_state's
+                # anti-seeding window drops larger values.
+                state = load_state()
+                okey = "overshoot:" + str(event.get("session_id", "default"))
+                state[okey] = min(state.get(okey, 0) + 1, 10)
+                save_state(state)
             results.append(result)
     final = aggregate(results)
     final = apply_stop_budget(event_name, final, config, event)
@@ -227,6 +327,23 @@ def emit(event_name, final):
     print(json.dumps(to_wire(event_name, final), ensure_ascii=False))
 
 
+def rotate_journal(config):
+    """P2.5: size-capped rotation at SessionStart. One archived generation
+    (decisions.1.jsonl, overwritten); counters no longer depend on journal
+    completeness (P2.4), and projection/observer read only the active file
+    (read_from_offset re-reads from 0 on shrink)."""
+    cap = config.get("journal_max_bytes", 5 * 1024 * 1024)
+    if not isinstance(cap, int) or cap <= 0:
+        cap = 5 * 1024 * 1024
+    try:
+        if os.path.getsize(JOURNAL_PATH) <= cap:
+            return
+        os.replace(JOURNAL_PATH, os.path.join(LOGS_DIR, "decisions.1.jsonl"))
+    except OSError:
+        return  # missing/locked journal must never break routing
+    journal({"kind": "journal_rotated", "max_bytes": cap})
+
+
 def main():
     # Ensure UTF-8 output even on Windows where the console codepage may differ
     if hasattr(sys.stdout, "reconfigure"):
@@ -249,7 +366,7 @@ def main():
         return
 
     event_name = ev_name_from_arg or str(event.get("hook_event_name", ""))
-    tool_name = TOOL_NAME_MAP.get(str(event.get("tool_name", "")), str(event.get("tool_name", "")))
+    tool_name = normalize_tool_name(event.get("tool_name", ""))
     event["hook_event_name"] = event_name  # canonical name so gates can branch on it
     event["tool_name"] = tool_name         # canonical tool id for gates that read it
 
@@ -262,6 +379,12 @@ def main():
         emit(ev_name_from_arg, {"decision": "block",
                                 "reason": f"router.config.json unreadable: {exc}. {ESCAPE_HATCH}"})
         return
+
+    global _IDENTITY  # WI-2: stamp every subsequent journal record for this run
+    _IDENTITY = identity_of(event, config.get("feature_patterns", []))
+
+    if event_name == "SessionStart":
+        rotate_journal(config)
 
     try:
         final = decide(event, event_name, tool_name, config)

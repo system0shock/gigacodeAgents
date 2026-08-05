@@ -14,14 +14,19 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _lib
+import _stage
 
 DENY_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
 CHANGE_RE = re.compile(r"(^|/)openspec/changes/([A-Za-z0-9][A-Za-z0-9._-]*)/", re.IGNORECASE)
 
 
+def _openspec_bin():
+    return os.environ.get("OPENSPEC_BIN") or shutil.which("openspec")
+
+
 def openspec_validate(args):
     """Returns (ok, detail): ok True/False, or None when the CLI is unavailable."""
-    exe = os.environ.get("OPENSPEC_BIN") or shutil.which("openspec")
+    exe = _openspec_bin()
     if not exe:
         return None, "openspec CLI not found on PATH"
     cmd = [exe, "validate"] + args + ["--strict", "--no-interactive"]
@@ -34,6 +39,37 @@ def openspec_validate(args):
     if proc.returncode == 0:
         return True, ""
     return False, "\n".join(proc.stdout.splitlines()[-30:])
+
+
+def openspec_instructions(artifact, slug):
+    """Parsed JSON from `openspec instructions <artifact> --change <slug>
+    --json`, or None when the CLI is unavailable/errors/times out (the caller
+    falls back to a file-presence check). Stop-only: this shells out, so it
+    must never be called from predicate_holds (read-only projection/observer
+    contract, B1) -- only from gate_stage_order's _stop_invariant."""
+    exe = _openspec_bin()
+    if not exe:
+        return None
+    # NOTE: unlike `validate`, the `instructions` subcommand has no
+    # --no-interactive flag (openspec CLI 1.4.1) -- passing it makes every
+    # call fail with "unknown option", masking the real ready/blocked state
+    # behind the fallback path. Confirmed against the installed CLI.
+    cmd = [exe, "instructions", artifact, "--change", slug, "--json"]
+    try:
+        # stderr kept SEPARATE from stdout (unlike openspec_validate above):
+        # stdout must be pure JSON here, so any warning on stderr must not
+        # get merged in and break json.loads.
+        proc = subprocess.run(
+            cmd, cwd=_lib.root(), text=True, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        return None
 
 
 def change_complete(change_id):
@@ -55,6 +91,35 @@ def active_changes():
                 if name != "archive" and os.path.isdir(os.path.join(changes_dir, name))]
     except OSError:
         return []
+
+
+def _bug_tierless_exempt():
+    """True only when EVERY active flow is a bug Tier 0/1 with a CONFIRMED
+    intake (valid approval:intake marker). Those tiers create no openspec
+    change by design — their guarantee is the machine red-fact (gate_repro)
+    plus the red-evidence Stop invariant (gate_stage_order), not an
+    openspec/changes/<id>/. For features, bug Tier 2, or code changed with no
+    active flow, the anti-flow-theater block below must stay armed, so this
+    returns False (there must be at least one active slug and all of them must
+    be tierless bugs). active_slugs() shells out to git — Stop is not the
+    read-only projection/observer path, so this call is allowed here.
+
+    The marker check is defense-in-depth: _stage.py's docstring invariant is
+    that tier is "only ever USED behind approval:intake" — a live but
+    UNCONFIRMED intake.json (forged task_type=bug/tier<=1, never run through
+    confirm) must not be enough to earn the exemption on its own, independent
+    of whatever gate_stage_order separately requires in the same Stop
+    aggregate."""
+    active = _stage.active_slugs()
+    if not active:
+        return False
+
+    def _tierless_bug(slug):
+        ttype, tier = _stage.flow_profile(slug)
+        return (ttype == "bug" and tier is not None and tier <= 1
+                and _stage.marker_valid(slug, "intake"))
+
+    return all(_tierless_bug(s) for s in active)
 
 
 def run(event):
@@ -98,7 +163,7 @@ def run(event):
         # changed but no OpenSpec change exists, the flow was skipped -> block.
         code_changed = bool(_lib.changed_code_files())
         changes = active_changes()
-        if code_changed and not changes:
+        if code_changed and not changes and not _bug_tierless_exempt():
             return {"decision": "block", "reason": (
                 "Stop заблокирован: изменён production-код, но нет активного "
                 "openspec/changes/<id>/. Создай и провалидируй OpenSpec change "

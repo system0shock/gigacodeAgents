@@ -130,6 +130,20 @@ def test_routing():
         check("rt_notebookedit_routes",
               sb.run({"hook_event_name": "PreToolUse",
                       "tool_name": "NotebookEdit"})["decision"] == "block")
+        # Serena (symbol-level MCP) mutators normalize to write ids AND name the
+        # target in relative_path — a .gigacode edit / approval forge via Serena
+        # must still hit self-protect; read-only Serena tools must not over-block.
+        check("rt_serena_symbol_gigacode_block",
+              sb.run({"hook_event_name": "PreToolUse", "tool_name": "replace_symbol_body",
+                      "tool_input": {"relative_path": ".gigacode/hooks/gates/git_guard.py",
+                                     "body": "pass"}})["decision"] == "block")
+        check("rt_serena_mcp_prefixed_forge_block",
+              sb.run({"hook_event_name": "PreToolUse", "tool_name": "mcp__serena__create_text_file",
+                      "tool_input": {"relative_path": ".gigacode/approvals/x/intake.ok",
+                                     "content": "ok"}})["decision"] == "block")
+        check("rt_serena_readonly_allow",
+              sb.run({"hook_event_name": "PreToolUse", "tool_name": "mcp__serena__find_symbol",
+                      "tool_input": {"name_path": "Foo"}})["decision"] == "allow")
         check("rt_agent_match", sb.run({"hook_event_name": "SubagentStart",
                                         "agent_type": "documentation"})["decision"] == "block")
         check("rt_agent_missing_skips",
@@ -171,13 +185,65 @@ def test_stop_budget():
         sb.gate("fixture_block", BLOCK_GATE)
         ev = {"hook_event_name": "Stop", "session_id": "s1"}
         check("rt_stop_first_blocks", sb.run(ev)["decision"] == "block")
-        degraded = sb.run(ev)
-        check("rt_stop_degrades", degraded["decision"] == "allow"
-              and "systemMessage" in degraded, repr(degraded))
+        # Stop blocks are PERSISTENT (WI-3, ported from development): the old
+        # auto-degrade-to-allow was a soft bypass — an agent could outwait the
+        # budget. Repeated consecutive blocks keep blocking and never emit a
+        # degraded allow / systemMessage.
+        second = sb.run(ev)
+        check("rt_stop_persists", second["decision"] == "block"
+              and "systemMessage" not in second, repr(second))
+        check("rt_stop_persists_again", sb.run(ev)["decision"] == "block")
         sb.gate("fixture_block", ALLOW_GATE)
         check("rt_stop_allow_resets", sb.run(ev)["decision"] == "allow")
         sb.gate("fixture_block", BLOCK_GATE)
         check("rt_stop_counts_again", sb.run(ev)["decision"] == "block")
+
+
+def test_stop_budget_seedproof():
+    # The state file is agent-writable, so a pre-seeded counter must NOT
+    # pre-exhaust the budget: load_state drops out-of-window ints and
+    # apply_stop_budget clamps the prior into [0, budget-1]. The first genuine
+    # block therefore always blocks regardless of the seed (WI-3, ported).
+    with Sandbox() as sb:
+        sb.config({"version": 1, "stop_block_budget": 1, "routes": [
+            {"event": "Stop", "gates": ["fixture_block"]}]})
+        sb.gate("fixture_block", BLOCK_GATE)
+        logs = os.path.join(sb.tmp, "logs")
+        os.makedirs(logs, exist_ok=True)
+        state = os.path.join(logs, "router-state.json")
+        # huge seed (out of the 0..10 window) -> dropped by load_state
+        with open(state, "w", encoding="utf-8") as handle:
+            json.dump({"stop:s1": 99}, handle)
+        check("rt_stop_seed99_still_blocks",
+              sb.run({"hook_event_name": "Stop", "session_id": "s1"})["decision"] == "block")
+        # in-window seed above the budget -> clamped to budget-1, not honored
+        with open(state, "w", encoding="utf-8") as handle:
+            json.dump({"stop:s2": 5}, handle)
+        check("rt_stop_seed5_still_blocks",
+              sb.run({"hook_event_name": "Stop", "session_id": "s2"})["decision"] == "block")
+
+
+def test_journal_identity():
+    # WI-2: every journal record carries session_id / feature / agent. Feature is
+    # derived from the analytics path convention (docs/features/<slug>) via the
+    # config feature_patterns.
+    with Sandbox() as sb:
+        sb.config({"version": 1,
+                   "feature_patterns": ["(?:^|/)docs/features/([^/]+)/"],
+                   "routes": [{"event": "PreToolUse", "tool_pattern": "^Edit$",
+                               "gates": ["fixture_allow"]}]})
+        sb.gate("fixture_allow", ALLOW_GATE)
+        sb.run({"hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "session_id": "a-7", "agent_type": "reviewer",
+                "tool_input": {"file_path": "docs/features/billing/analysis.md"}})
+        with open(os.path.join(sb.tmp, "logs", "decisions.jsonl"), encoding="utf-8") as handle:
+            recs = [json.loads(line) for line in handle if line.strip()]
+        check("a_ji_records", len(recs) >= 2, recs)
+        for rec in recs:
+            tag = rec.get("kind", "?")
+            check("a_ji_session::" + tag, rec.get("session_id") == "a-7", rec)
+            check("a_ji_feature::" + tag, rec.get("feature") == "billing", rec)
+            check("a_ji_agent::" + tag, rec.get("agent") == "reviewer", rec)
 
 
 def test_real_config():
@@ -209,6 +275,8 @@ def main():
     test_routing()
     test_gate_failures()
     test_stop_budget()
+    test_stop_budget_seedproof()
+    test_journal_identity()
     test_real_config()
     print(f"All {PASSED} router checks passed")
 

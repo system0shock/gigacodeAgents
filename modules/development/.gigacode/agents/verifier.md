@@ -19,8 +19,12 @@ For plan-only mode:
 For implement mode:
 
 - Run targeted tests first, then broader checks proportionate to risk.
-- Команда тестов берётся из `.gigacode/quality-gates.json` (`test.command`);
-  если она пуста — определи команду по проекту и зафиксируй её в verification.md.
+- Команда тестов берётся из `.gigacode/quality-gates.json` (`test.command`) —
+  той же командой `gate_verdict` произведёт вердикт на Stop. Если она пуста,
+  вердикт будет `fail` («test.command is not configured»), и delivery не
+  откроется: сообщи человеку, что нужно настроить `test.command`.
+  Проверки, которые ты выполнил другой командой, фиксируй в `verification.md` —
+  они evidence, но вердикт не заменяют.
 - Investigate failures before summarizing.
 - Record skipped checks with reasons.
 
@@ -34,6 +38,15 @@ Output for `docs/development/<task-slug>/verification.md`:
 
 ## PR Notes
 
+`pr-summary.md` — артефакт стадии delivery: его запись разблокируется только
+после `verdict.json` с `result: "pass"`. Вердикт появляется **на Stop** (его
+пишет `gate_verdict`, не ты), поэтому порядок всегда такой:
+
+1. Зафиксируй evidence в `verification.md` и заверши ход.
+2. На Stop машина прогонит `test.command` и запишет `verdict.json`.
+3. Следующим ходом: при `pass` — пиши `pr-summary.md`; при `fail` — чини
+   причину из `findings` и снова завершай ход.
+
 Output for `docs/development/<task-slug>/pr-summary.md`:
 
 - Summary, task type, and mode.
@@ -45,6 +58,17 @@ Output for `docs/development/<task-slug>/pr-summary.md`:
 
 Write prose in Russian by default. Keep paths, commands, code symbols, and raw command output unchanged.
 
+## Машинный вердикт (verdict.json)
+
+`docs/development/<slug>/verdict.json` производит **`gate_verdict` на Stop**, а не
+ты: он запускает `test.command` и проставляет `result` по реальному exit-коду
+(P4 — не самооценка). Артефакт machine-owned — попытка записать его файловым
+инструментом блокируется. Твоя задача — добиться, чтобы тесты **реально
+выполнялись** настроенной командой (иначе `result` будет `fail`), и описать
+evidence в `verification.md`. `result: "pass"` разблокирует запись `pr-summary.md`
+(стадия delivery). Risk-поля вердикта механические (из диффа/журнала).
+
 Do not claim tests passed unless command output proves it.
+Do not write or edit verdict.json — it is machine-produced.
 Do not invent commits, pushes, PR URLs, CI status, or deployment status.
 Do not commit. Do not push.

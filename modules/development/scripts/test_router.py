@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests for the hook router. Run from the repo root: python scripts/test_router.py"""
+import hashlib
 import json
 import os
 import shutil
@@ -122,6 +123,40 @@ def main():
     result = run_router("PreToolUse", {"tool_name": "write_file", "tool_input": {"file_path": ".gigacode/settings.json"}})
     check("raw_write_normalized_block", result["decision"] == "block", result)
 
+    # 3c. S1: symbol-level MCP servers (Serena) mutate files through their OWN
+    # tool ids, not write_file/replace, AND name the target in `relative_path`,
+    # AND the MCP runtime prefixes the id (mcp__serena__...). All three are
+    # normalized so the same PreToolUse gates (git_guard et al.) still fire —
+    # else the agent could edit .gigacode or forge an approval marker via Serena.
+    result = run_router("PreToolUse", {"tool_name": "replace_symbol_body",
+                                       "tool_input": {"relative_path": ".gigacode/hooks/gates/git_guard.py",
+                                                      "name_path": "main", "body": "pass"}})
+    check("serena_replace_symbol_gigacode_block", result["decision"] == "block", result)
+    result = run_router("PreToolUse", {"tool_name": "mcp__serena__create_text_file",
+                                       "tool_input": {"relative_path": ".gigacode/approvals/x/intake.ok",
+                                                      "content": "ok"}})
+    check("serena_mcp_prefixed_forge_block", result["decision"] == "block", result)
+    # read-only Serena tools must NOT be force-mapped to a write id (no over-block)
+    result = run_router("PreToolUse", {"tool_name": "mcp__serena__find_symbol",
+                                       "tool_input": {"name_path": "Foo"}})
+    check("serena_readonly_allow", result["decision"] == "allow", result)
+
+    # 3d. Serena's OWN shell tool must normalize to Bash and hit git_guard — else
+    # the safety-critical shell guard runs ZERO gates (full bypass).
+    result = run_router("PreToolUse", {"tool_name": "mcp__serena__execute_shell_command",
+                                       "tool_input": {"command": "git push origin master --force"}})
+    check("serena_shell_normalized_block", result["decision"] == "block", result)
+
+    # 3e. An unmapped file-mutating MCP tool (not in TOOL_NAME_MAP) must still hit
+    # the write gates via the mutator catch-all — no silent .gigacode/scope bypass.
+    result = run_router("PreToolUse", {"tool_name": "mcp__fs__delete_file",
+                                       "tool_input": {"file_path": ".gigacode/hooks/router.py"}})
+    check("unmapped_mutator_gigacode_block", result["decision"] == "block", result)
+    # ...but a read-only-named unmapped tool stays allow (no over-block).
+    result = run_router("PreToolUse", {"tool_name": "mcp__fs__read_file",
+                                       "tool_input": {"file_path": "README.md"}})
+    check("unmapped_readonly_allow", result["decision"] == "allow", result)
+
     # 4. Protected path write asks
     result = run_router("PreToolUse", {"tool_name": "WriteFile", "tool_input": {"file_path": ".github/workflows/deploy.yml"}})
     check("protected_path_ask", result["decision"] == "ask", result)
@@ -186,6 +221,10 @@ def main():
     fourth = run_router("Stop", payload, router=tmp_router, env=code_env)
     check("stop_budget_first_block", first["decision"] == "block", first)
     check("stop_budget_second_block", second["decision"] == "block", second)
+    # P2.4c: budget exhausted (count 2 == budget 2) -> advisory tail appended to
+    # reason; the block itself is unaffected (still block, checked above).
+    check("no_advisory_before_exhaust", "Stop-блоков исчерпан" not in first.get("reason", ""), first)
+    check("advisory_on_exhaust", "Stop-блоков исчерпан" in second.get("reason", ""), second)
     # No degrade-to-allow: the third (and every later) consecutive block blocks.
     check("stop_budget_third_still_blocks",
           third["decision"] == "block" and "systemMessage" not in third, third)
@@ -349,6 +388,28 @@ def main():
         "Remove-Item -Recurse -Force .git",
         "rm -r .git",
         "cmd /c rmdir /s /q .git",
+        # [5] git rm/mv of an enforcement path (git was exempt from the catch-all
+        # and git_destructive lacked rm/mv — analytics handled it, dev did not).
+        "git rm -rf .gigacode",
+        "git rm -f .gigacode/hooks/router.py",
+        "git mv .gigacode/hooks/router.py /tmp/x",
+        # [13] cd into the enforcement tree then write via a now-relative path
+        # (cd was allow-listed, so the catch-all never saw the .gigacode target).
+        "cd .gigacode/approvals && echo {} > demo/intake.ok",
+        "cd .gigacode && echo x > hooks/router.py",
+        "pushd .gigacode/approvals && echo {} > demo/contract.ok",
+        # [17] forge the machine-owned verdict via the shell channel (docs/
+        # development is not under .gigacode, so it was unprotected on shell).
+        "echo {\"result\":\"pass\"} > docs/development/demo/verdict.json",
+        "printf x > docs/development/demo/verdict.json",
+        # machine-owned red-fact artifacts (stages.json machine_owned = verdict,
+        # repro, apply-ready) must also be shell-unforgeable — otherwise the agent
+        # mints its own red-fact via `echo > repro.json` and skips the real repro.
+        "echo {\"result\":\"pass\"} > docs/development/demo/repro.json",
+        "printf x > docs/development/demo/apply-ready.json",
+        # [4] sort's -o/--output writes a file though sort is allow-listed read-only.
+        "sort -o .gigacode/hooks/router.py /dev/null",
+        "sort --output=.gigacode/hooks/router.py /dev/null",
     ]
     for cmd in GUARD_BLOCK:
         result = run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
@@ -495,6 +556,39 @@ def main():
         result = run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
         check(f"r2_allow::{cmd[:32]}", result["decision"] == "allow", (cmd, result))
 
+    # 22b. Backslash path-separator self-protect (WI-3 fix). On cmd/PowerShell a
+    # backslash is a directory separator, but the posix tokenizer CONSUMED it,
+    # collapsing `.gigacode\hooks\x` -> `.gigacodehooksx` and dodging the
+    # self-protect catch-all (and cp/mv/rm path scans). _normalize_ws now folds a
+    # path-separator backslash to "/" so the backslash spelling matches the
+    # slash spelling. These MUST block:
+    BS_BLOCK = [
+        # the WI-22 self-approval vector: agent running confirm.py via backslashes
+        "python .gigacode\\hooks\\confirm.py intake card",
+        "cp evil .gigacode\\settings.json",
+        "rm .gigacode\\hooks\\git_guard.py",
+        "Set-Content .gigacode\\hooks\\router.py x",
+        "mv a .git\\hooks\\pre-commit",
+        "echo x > .git\\config",            # .git\config -> .git/config (GIT_DIR_LOOSE)
+        "cp evil .gigacode\\hooks/x",       # mixed separators
+    ]
+    for cmd in BS_BLOCK:
+        result = run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+        check(f"bs_block::{cmd[:32]}", result["decision"] == "block", (cmd, result))
+
+    # legitimate Windows backslash paths and look-alikes MUST still allow (the
+    # fold must not over-block, and the LOOSE lookahead must reject .gigacoder /
+    # .gitignore which are NOT enforcement paths):
+    BS_ALLOW = [
+        "cp src\\main.py build\\out.py",
+        "git -C some\\dir status",
+        "cat .gigacoder\\notes.txt",        # .gigacoder != .gigacode
+        "type docs\\.gitignore.sample",     # .gitignore* != .git
+    ]
+    for cmd in BS_ALLOW:
+        result = run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
+        check(f"bs_allow::{cmd[:32]}", result["decision"] == "allow", (cmd, result))
+
     # 23. PR review round 3 (T6 follow-up): newly closed git_guard bypasses.
     R3_BLOCK = [
         # escaped quote must NOT swallow the && segment (\" is a literal quote)
@@ -565,6 +659,10 @@ def main():
         "New-Item -Path .gigacode/x -ItemType File",
         "python -c \"open('.gigacode/x','w')\"",
         "python3 -c \"import os; os.remove('.git/index')\"",
+        # Machine-owned proof paths need the same loose interpreter catch-all:
+        # exact destination parsing cannot see paths embedded in source strings.
+        "python -c \"open('docs/development/demo/repro.json','w')\"",
+        "node -e \"require('fs').writeFileSync('docs/development/demo/apply-ready.json','{}')\"",
         "chmod -R 777 .gigacode",
         "tar czf b.tgz .git",
         "install evil .gigacode/settings.json",
@@ -683,6 +781,115 @@ def main():
     for cmd in R7_ALLOW:
         result = run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": cmd}})
         check(f"r7_allow::{cmd[:34]}", result["decision"] == "allow", (cmd, result))
+
+    # 25. WI-2: every journal record carries session_id / feature / agent.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(os.path.join(tmp, "hooks", "gates", "fixture_allow.py"), "w", encoding="utf-8") as handle:
+        handle.write("def run(event):\n    return {'decision': 'allow'}\n")
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1,
+                   "feature_patterns": ["(?:^|/)docs/development/([^/]+)/"],
+                   "routes": [{"event": "PreToolUse", "tool_pattern": "^Edit$",
+                               "gates": ["fixture_allow"]}]}, handle)
+    run_router("PreToolUse",
+               {"tool_name": "Edit", "session_id": "s-42", "agent_type": "coder",
+                "tool_input": {"file_path": "docs/development/card-blocking/contract.json"}},
+               router=tmp_router)
+    with open(os.path.join(tmp, "logs", "decisions.jsonl"), encoding="utf-8") as handle:
+        recs = [json.loads(line) for line in handle if line.strip()]
+    check("ji_has_records", len(recs) >= 2, recs)  # at least a gate + a final
+    for rec in recs:
+        tag = rec.get("kind", "?")
+        check(f"ji_session::{tag}", rec.get("session_id") == "s-42", rec)
+        check(f"ji_feature::{tag}", rec.get("feature") == "card-blocking", rec)
+        check(f"ji_agent::{tag}", rec.get("agent") == "coder", rec)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    # 25b. WI-2: pathless event (Stop) -> session stamped, feature/agent empty.
+    tmp2, tmp_router2, tmp_config2 = temp_hooks_copy()
+    with open(os.path.join(tmp2, "hooks", "gates", "fixture_allow.py"), "w", encoding="utf-8") as handle:
+        handle.write("def run(event):\n    return {'decision': 'allow'}\n")
+    with open(tmp_config2, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "routes": [
+            {"event": "Stop", "gates": ["fixture_allow"]}]}, handle)
+    run_router("Stop", {"session_id": "s-9"}, router=tmp_router2)
+    with open(os.path.join(tmp2, "logs", "decisions.jsonl"), encoding="utf-8") as handle:
+        recs2 = [json.loads(line) for line in handle if line.strip()]
+    final2 = [r for r in recs2 if r.get("kind") == "final"][0]
+    check("ji_stop_session", final2.get("session_id") == "s-9", final2)
+    check("ji_stop_feature_empty", final2.get("feature") == "", final2)
+    check("ji_stop_agent_empty", final2.get("agent") == "", final2)
+    shutil.rmtree(tmp2, ignore_errors=True)
+
+    # 26. P2.4a: an `ask` from gate_scope_guard increments overshoot:<session> in
+    # router-state (so gate_verdict can read a number instead of re-scanning the
+    # journal). Fixture: an active APPROVED contract (uncommitted, valid
+    # sha256_map marker per Task 2's list-binding) whose scope_globs do NOT
+    # cover the edited path -> gate_scope_guard asks.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "stop_block_budget": 2, "routes": [
+            {"event": "PreToolUse",
+             "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+             "gates": ["gate_scope_guard"]}
+        ]}, handle)
+    scope_fix = tempfile.mkdtemp(prefix="osh-fix-")
+    cdir = os.path.join(scope_fix, "docs", "development", "card")
+    os.makedirs(cdir)
+    cpath = os.path.join(cdir, "contract.json")
+    with open(cpath, "w", encoding="utf-8") as handle:
+        json.dump({"feature": "card", "status": "active",
+                   "scope_globs": ["src/cards/**"], "modules": ["cards"]}, handle)
+    adir = os.path.join(scope_fix, ".gigacode", "approvals", "card")
+    os.makedirs(adir)
+    with open(cpath, "rb") as handle:
+        digest = hashlib.sha256(handle.read()).hexdigest()
+    # Task 2: markers bind a sha256_map of bound candidates, not a single
+    # `sha256` field -- this fixture only ever creates contract.json.
+    with open(os.path.join(adir, "contract.ok"), "w", encoding="utf-8") as handle:
+        json.dump({"stage": "contract", "slug": "card", "via": "cli",
+                   "sha256_map": {"docs/development/card/contract.json": digest}},
+                  handle)
+    subprocess.run(["git", "init", "-q"], cwd=scope_fix,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    payload = {"tool_name": "Edit", "session_id": "t-osh",
+               "tool_input": {"file_path": "src/payments/x.py"}}
+    result = run_router("PreToolUse", payload, router=tmp_router,
+                        env={"GIGACODE_ROOT": scope_fix})
+    check("overshoot_ask", result["decision"] == "ask", result)
+    state_file = os.path.join(os.path.dirname(os.path.dirname(tmp_router)), "logs", "router-state.json")
+    with open(state_file, encoding="utf-8") as handle:
+        state = json.load(handle)
+    check("overshoot_counted", state.get("overshoot:t-osh") == 1, state)
+    shutil.rmtree(scope_fix, ignore_errors=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    # 27. P2.5: SessionStart rotates a bloated journal; non-SessionStart leaves
+    # it alone. Counters no longer depend on journal completeness (P2.4), so a
+    # size-capped single-generation rotation is safe.
+    tmp, tmp_router, tmp_config = temp_hooks_copy()
+    with open(tmp_config, "w", encoding="utf-8") as handle:
+        json.dump({"version": 1, "journal_max_bytes": 500, "routes": []}, handle)
+    logs = os.path.join(os.path.dirname(os.path.dirname(tmp_router)), "logs")
+    os.makedirs(logs, exist_ok=True)
+    jpath = os.path.join(logs, "decisions.jsonl")
+    with open(jpath, "w", encoding="utf-8") as handle:
+        handle.write('{"kind": "gate"}\n' * 100)   # ~1.7 KB > 500
+    run_router("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+               router=tmp_router)
+    check("no_rotation_off_sessionstart",
+          not os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    run_router("SessionStart", {}, router=tmp_router)
+    check("rotated_archive_exists",
+          os.path.isfile(os.path.join(logs, "decisions.1.jsonl")))
+    with open(jpath, encoding="utf-8") as handle:
+        fresh = handle.read()
+    check("fresh_journal_marks_rotation", '"journal_rotated"' in fresh, fresh[:200])
+    # under cap - no repeat rotation
+    run_router("SessionStart", {}, router=tmp_router)
+    with open(os.path.join(logs, "decisions.1.jsonl"), encoding="utf-8") as handle:
+        check("under_cap_untouched", '"kind": "gate"' in handle.read())
+    shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"\nAll {PASSED} router checks passed")
 

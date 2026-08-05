@@ -7,6 +7,7 @@ Each gate imports this module after putting the gates directory on sys.path:
     import _lib
 """
 import fnmatch
+import hashlib
 import json
 import os
 import shlex
@@ -52,6 +53,163 @@ def load_quality_gates():
         return {}
 
 
+def test_config():
+    cfg = load_quality_gates().get("test")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def reactor_modules(test_cfg):
+    reactor = test_cfg.get("reactor")
+    mods = reactor.get("modules") if isinstance(reactor, dict) else None
+    return [m for m in mods if isinstance(m, dict) and m.get("name")
+            and m.get("coordinate")] if mods else []
+
+
+def module_by_name(test_cfg, name):
+    for m in reactor_modules(test_cfg):
+        if m.get("name") == name:
+            return m
+    return None
+
+
+def module_for_path(path, test_cfg):
+    norm = path.replace("\\", "/")
+    if norm.startswith("./"):
+        norm = norm[2:]
+    best = None
+    for m in reactor_modules(test_cfg):
+        prefix = (m.get("path") or "").replace("\\", "/").rstrip("/") + "/"
+        if prefix != "/" and norm.startswith(prefix):
+            if best is None or len(prefix) > len(best[0]):
+                best = (prefix, m)
+    return best[1] if best else None
+
+
+def _passthrough_names(*cfgs):
+    names = []
+    for cfg in cfgs:
+        for n in (cfg.get("env_passthrough") or []):
+            if isinstance(n, str) and n not in names:
+                names.append(n)
+    return names
+
+
+def build_test_env(test_cfg, module_cfg=None):
+    env = dict(os.environ)
+    for source in (test_cfg.get("env"), (module_cfg or {}).get("env")):
+        if isinstance(source, dict):
+            for k, v in source.items():
+                if isinstance(k, str) and isinstance(v, str):
+                    env[k] = v
+    for name in _passthrough_names(test_cfg, module_cfg or {}):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    return env
+
+
+def injected_env_keys(test_cfg, module_cfg=None):
+    keys = set()
+    for source in (test_cfg.get("env"), (module_cfg or {}).get("env")):
+        if isinstance(source, dict):
+            keys.update(k for k, v in source.items()
+                        if isinstance(k, str) and isinstance(v, str))
+    keys.update(_passthrough_names(test_cfg, module_cfg or {}))
+    return sorted(keys)
+
+
+def _selected_coordinates(changed_paths, test_cfg):
+    """Map changed code paths to module coordinates, adding depends_on closure.
+    Returns (coordinates, ok). ok=False -> some code path mapped to no module
+    (caller falls back to a full run)."""
+    names, ok = [], True
+    for p in changed_paths:
+        m = module_for_path(p, test_cfg)
+        if m is None:
+            ok = False
+        elif m["name"] not in names:
+            names.append(m["name"])
+    # depends_on closure over the selected set (edges the reactor cannot see)
+    frontier = list(names)
+    while frontier:
+        cur = module_by_name(test_cfg, frontier.pop())
+        for dep in (cur.get("depends_on") or []) if cur else []:
+            if dep not in names and module_by_name(test_cfg, dep):
+                names.append(dep)
+                frontier.append(dep)
+    coords = [module_by_name(test_cfg, n)["coordinate"] for n in names
+              if module_by_name(test_cfg, n)]
+    return sorted(set(coords)), ok
+
+
+def _reactor_command(test_cfg, coordinates):
+    reactor = test_cfg.get("reactor") or {}
+    tmpl = (reactor.get("command") or "").strip()
+    return tmpl.replace("{modules}", ",".join(coordinates)) if tmpl else ""
+
+
+def resolve_test_selection(changed_paths, override=None):
+    test_cfg = test_config()
+    full_cmd = (test_cfg.get("command") or "").strip()
+    full = {"mode": "full", "coordinates": [], "command": full_cmd or None,
+            "cwd": ".", "env": build_test_env(test_cfg), "note": ""}
+    if not full_cmd and not test_cfg.get("reactor"):
+        return {**full, "mode": "none", "note": "test.command not configured"}
+    if override is None:
+        override = os.environ.get("GIGACODE_TEST_MODULES")
+    reactor = test_cfg.get("reactor")
+    reactor_cmd_ok = isinstance(reactor, dict) and (reactor.get("command") or "").strip()
+    # explicit override
+    if override:
+        if override.strip().lower() == "all":
+            return {**full, "note": "override=all"}
+        if not reactor_cmd_ok:
+            return {**full, "note": "override set but no reactor configured -> full"}
+        names = [n.strip() for n in override.split(",") if n.strip()]
+        coords, dropped = [], []
+        for n in names:
+            m = module_by_name(test_cfg, n)
+            (coords.append(m["coordinate"]) if m else dropped.append(n))
+        if dropped:
+            journal_skip("resolve_test_selection",
+                         "unknown override modules: %s" % ", ".join(dropped))
+        if not coords:
+            return {**full, "note": "override modules all unknown -> full"}
+        coords = sorted(set(coords))
+        return {"mode": "reactor", "coordinates": coords,
+                "command": _reactor_command(test_cfg, coords), "cwd": ".",
+                "env": build_test_env(test_cfg), "note": "override"}
+    # path-based dispatch
+    if not reactor_cmd_ok:
+        return full
+    coords, ok = _selected_coordinates(changed_paths, test_cfg)
+    if not ok or not coords:
+        return {**full, "note": "unmapped code changed -> full run"}
+    return {"mode": "reactor", "coordinates": coords,
+            "command": _reactor_command(test_cfg, coords), "cwd": ".",
+            "env": build_test_env(test_cfg), "note": "affected+dependents"}
+
+
+def load_router_config():
+    """router.config.json as a dict ({} on any trouble) — for gates that need
+    router-level knobs (stop_block_budget) without hardcoding defaults twice."""
+    path = os.path.join(root(), ".gigacode", "hooks", "router.config.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def file_sha256(path):
+    """Hex sha256 of a file's bytes, or None when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
 def _norm_path(value):
     """Normalize a file path: forward slashes, collapse // and /./, resolve ..,
     strip a leading ./  so regex guards cannot be bypassed by case, redundant
@@ -63,20 +221,42 @@ def _norm_path(value):
 
 # notebook_path: NotebookEdit names its target there, not under path/file_path —
 # without it a NotebookEdit slips past the write gates with no recognized path.
-_PATH_KEYS = ("path", "file_path", "filename", "notebook_path")
+# relative_path: Serena (symbol-level MCP) names its write target there — without
+# it a normalized replace_symbol_body/create_text_file has no recognized path.
+_PATH_KEYS = ("path", "file_path", "filename", "notebook_path", "relative_path")
+
+
+def _rel_to_root(path):
+    """Make an absolute in-repo path repo-relative so gates can match it against
+    repo-relative globs/prefixes (contract scope_globs, quality-gate globs,
+    stage write-globs). Some runtimes (e.g. Qwen on Windows) report tool paths
+    as absolute; comparing those against relative patterns silently never
+    matches. Paths already relative, or outside the repo, are returned
+    unchanged."""
+    if not path:
+        return path
+    base = root().replace("\\", "/").rstrip("/")
+    if not base:
+        return path
+    prefix = base + "/"
+    if path.startswith(prefix):
+        return path[len(prefix):]
+    if os.name == "nt" and path.lower().startswith(prefix.lower()):
+        return path[len(prefix):]
+    return path
 
 
 def path_from_event(event):
     for key in _PATH_KEYS:
         value = event.get(key)
         if isinstance(value, str):
-            return _norm_path(value)
+            return _rel_to_root(_norm_path(value))
     tool_input = event.get("tool_input")
     if isinstance(tool_input, dict):
         for key in _PATH_KEYS:
             value = tool_input.get(key)
             if isinstance(value, str):
-                return _norm_path(value)
+                return _rel_to_root(_norm_path(value))
     return ""
 
 
@@ -114,9 +294,11 @@ def matches_globs(path, globs):
     return False
 
 
-def run_command(command, timeout, extra_args=None):
-    """Run a configured command string from the repo root.
+def run_command(command, timeout, extra_args=None, cwd=None, env=None):
+    """Run a configured command string.
 
+    cwd=None -> repo root; a relative/absolute cwd is resolved UNDER root() and
+    a path escaping root() returns (-1, ...). env=None -> inherit os.environ.
     Returns (rc, output_tail). rc -1 = could not run, -2 = timeout."""
     try:
         tokens = shlex.split(command, posix=False)
@@ -149,10 +331,19 @@ def run_command(command, timeout, extra_args=None):
         exe = shutil.which(name)
     if not exe:
         return -1, f"command not found: {name}"
+    if cwd is None:
+        run_cwd = root()
+    else:
+        run_cwd = os.path.normpath(os.path.join(root(), cwd))
+        base = os.path.normpath(root())
+        if run_cwd != base and not run_cwd.startswith(base + os.sep):
+            return -1, "cwd escapes repo root"
+        if not os.path.isdir(run_cwd):
+            return -1, "cwd does not exist: %s" % cwd
     try:
         proc = subprocess.run(
             [exe] + tokens[1:] + list(extra_args or []),
-            cwd=root(), text=True, encoding="utf-8", errors="replace",
+            cwd=run_cwd, env=env, text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -161,6 +352,23 @@ def run_command(command, timeout, extra_args=None):
         return -1, str(exc)
     tail = "\n".join(proc.stdout.splitlines()[-30:])
     return proc.returncode, tail
+
+
+# Ambient git-redirection vars must never re-aim the hook's git at another
+# repo: root() is the authoritative work tree. The qwen harness strips these
+# for its OWN git spawns but hook subprocesses inherit its raw process env —
+# found live 2026-07-05: every hook git call failed rc=128 for a whole stand
+# session ("no git repo?" skip spam), silently disarming scope_guard, the
+# stage_order Stop-invariant and verdict production.
+GIT_ENV_REDIRECTORS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                       "GIT_COMMON_DIR")
+
+
+def git_env():
+    env = dict(os.environ)
+    for key in GIT_ENV_REDIRECTORS:
+        env.pop(key, None)
+    return env
 
 
 def git_changed_paths():
@@ -178,15 +386,20 @@ def git_changed_paths():
         proc = subprocess.run(
             ["git", "-c", "core.quotepath=false", "status", "--porcelain",
              "--untracked-files=all"],
-            cwd=root(), text=True, encoding="utf-8", errors="replace",
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+            cwd=root(), env=git_env(), text=True, encoding="utf-8",
+            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
         journal_skip("git_changed_paths", f"git status could not run: {exc}")
         return []
     if proc.returncode != 0:
         # not a git repository (or a git error): the working-tree Stop guarantees
-        # cannot fire — make "no repo => no enforcement" visible, not silent.
-        journal_skip("git_changed_paths", "git status returned non-zero (no git repo?)")
+        # cannot fire — make "no repo => no enforcement" visible, not silent,
+        # and carry git's own words so the journal names the real cause.
+        detail = " ".join(proc.stderr.split())[:200] if proc.stderr else ""
+        journal_skip("git_changed_paths",
+                     "git status rc=%d%s" % (proc.returncode,
+                                             (": " + detail) if detail else ""))
         return []
     paths = []
     for line in proc.stdout.splitlines():
@@ -220,6 +433,18 @@ def changed_code_files():
     return [p for p in git_changed_paths()
             if p.endswith(CODE_SUFFIXES)
             and not p.startswith(("openspec/", "docs/", ".gigacode/"))]
+
+
+def code_tree():
+    """{repo-rel path: sha256|"absent"} over changed_code_files(). The verdict
+    stores this map; the verdict_pass predicate re-hashes the STORED paths only
+    (pure file reads, no git) so projection/observer stay read-only. Residual:
+    a file changed after the verdict that was not in the map escapes the
+    predicate until the next Stop re-produces the verdict."""
+    tree = {}
+    for p in changed_code_files():
+        tree[p] = file_sha256(os.path.join(root(), *p.split("/"))) or "absent"
+    return tree
 
 
 def stdin_event():

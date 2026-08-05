@@ -111,6 +111,35 @@ def test_git_guard():
     check("gg_notebook_gigacode",
           gate.run({"tool_input": {"notebook_path": ".gigacode/hooks/router.py"}})["decision"] == "block")
 
+    # [1] case-insensitive self-protect: on Windows/macOS .GIGACODE/.GIT resolve to
+    # the same dir, so altered casing must NOT dodge the file-tool block.
+    check("gg_file_gigacode_uppercase",
+          gate.run({"tool_input": {"file_path": ".Gigacode/hooks/router.py"}})["decision"] == "block")
+    check("gg_file_dotgit_uppercase",
+          gate.run({"tool_input": {"file_path": ".GIT/config"}})["decision"] == "block")
+    # [2] absolute path under a /**-suffixed PROTECTED_PATHS dir without a hand-
+    # written **/ twin (deploy/**) must still ASK — agents pass absolute paths.
+    check("gg_abs_protected_deploy_ask",
+          gate.run({"tool_input": {"file_path": "F:/Coding/proj/deploy/prod.yml"}})["decision"] == "ask")
+    # [6] find's file-WRITE actions (-fprintf/-fprint/-fprint0/-fls) write a named
+    # file — must count as active so a write into .gigacode is blocked (dev had
+    # FIND_ACTION_FLAGS; analytics counted only -delete/-exec).
+    check("gg_find_fprintf_gigacode_block",
+          gate.run({"tool_input": {"command": "find . -maxdepth 0 -fprintf .gigacode/hooks/router.py xxx"}})["decision"] == "block")
+    check("gg_find_fls_gigacode_block",
+          gate.run({"tool_input": {"command": "find . -fls .gigacode/hooks/router.py"}})["decision"] == "block")
+    # [13] cd into the enforcement tree then write/delete via a now-relative path.
+    check("gg_cd_forge_block",
+          gate.run({"tool_input": {"command": "cd .gigacode && echo x > hooks/router.py"}})["decision"] == "block")
+    check("gg_cd_then_rm_block",
+          gate.run({"tool_input": {"command": "cd .gigacode && rm -rf hooks"}})["decision"] == "block")
+    # ...but a pure read after cd stays allowed (no over-block).
+    check("gg_cd_then_read_allow",
+          gate.run({"tool_input": {"command": "cd .gigacode && ls"}})["decision"] == "allow")
+    # [4] sort -o writes a file though sort is allow-listed read-only.
+    check("gg_sort_output_block",
+          gate.run({"tool_input": {"command": "sort -o .gigacode/hooks/router.py /dev/null"}})["decision"] == "block")
+
     # --- Phase 4: engine hardening (ported from dev-flow) ---
     # CRITICAL regression: file-tool write to openspec/specs stays ALLOWED
     # (create-once split — governed by gate_spec_bootstrap, not git_guard).
@@ -296,8 +325,22 @@ def test_context_inject():
         os.makedirs(os.path.join(tmp, "openspec", "specs", "cap-a"))
         ctx2 = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
         check("ci_session_caps_listed", "cap-a" in ctx2, ctx2[-200:])
+        # Serena available: keep the "prefer find_symbol" acceleration.
+        gate.serena_available = lambda: True
         sub = gate.run({"hook_event_name": "SubagentStart", "agent_type": "documentation"})
         check("ci_subagent_search", "find_symbol" in sub.get("additionalContext", ""))
+        # Serena UNAVAILABLE (MCP server not started): the subagent must be told to
+        # go straight to rg and NOT to call/retry mcp__serena__* — this is what
+        # kept weak models looping on a failing tool call.
+        gate.serena_available = lambda: False
+        subd = gate.run({"hook_event_name": "SubagentStart",
+                         "agent_type": "documentation"}).get("additionalContext", "")
+        check("ci_subagent_no_serena_rg", "rg" in subd and "не вызывай mcp__serena__" in subd, subd[:400])
+        check("ci_subagent_no_serena_nopref", "find_symbol" not in subd, subd[:400])
+        # main session is warned too, so it does not chase an absent Serena
+        sess_d = gate.run({"hook_event_name": "SessionStart"}).get("additionalContext", "")
+        check("ci_session_no_serena_warn", "НЕДОСТУПНА" in sess_d, sess_d[-400:])
+        gate.serena_available = lambda: True
         cmd = gate.run({"hook_event_name": "UserPromptSubmit", "prompt": "/reverse-analysis card"})
         check("ci_command_bootstrap", "bootstrap" in cmd.get("additionalContext", "").lower())
         other = gate.run({"hook_event_name": "UserPromptSubmit", "prompt": "привет"})
@@ -515,8 +558,25 @@ def test_validate_run_output():
         check("vr_produced_not_list", gate.run({"hook_event_name": "Stop"})["decision"] == "allow")
 
 
+def test_path_relativization():
+    """Some runtimes (Qwen on Windows) report ABSOLUTE tool paths; gates compare
+    against repo-relative globs/prefixes. path_from_event must relativize an
+    absolute in-repo path so content gates don't silently skip it."""
+    spec = importlib.util.spec_from_file_location(
+        "alib", os.path.join(GATES_DIR, "_lib.py"))
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    with fixture_root() as tmp:
+        rel = lib.path_from_event(file_event("docs/features/card/x.adoc"))
+        check("rel_path_unchanged", rel == "docs/features/card/x.adoc", rel)
+        absp = os.path.join(tmp, "docs", "features", "card", "x.adoc")
+        got = lib.path_from_event(file_event(absp))
+        check("abs_path_relativized", got == "docs/features/card/x.adoc", got)
+
+
 def main():
     test_git_guard()
+    test_path_relativization()
     test_context_inject()
     test_preflight()
     test_spec_bootstrap()

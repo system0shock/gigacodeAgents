@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GigaCode flow · observer</title>
+<style>
+  *{ box-sizing:border-box; }
+  body{ margin:0; }
+  .dash{ font:13px/1.4 system-ui,sans-serif; padding:14px; min-height:100vh; background:var(--bg); color:var(--t1); }
+  .dash.mint{ --bg:#0f1218; --ok:#5fd08a; --okbg:#142b1e; --info:#6fb3ff; --infobg:#10243f; --bad:#ff7a90; --badbg:#33161d; --warn:#ffcf66; --warnbg:#332a13; --t1:#cdd3e0; --t2:#9aa2b6; --t3:#5f6678; --bd:#2d3344; --panel:#161a24; --chip:#1e2230; --lock:#11141c; --tipbg:#0a0d14; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .dash.pink{ --bg:#08060a; --ok:#6fe3b0; --okbg:#0e241b; --info:#ff5cad; --infobg:#260a1c; --bad:#ff3d80; --badbg:#2b0a18; --warn:#ffac4d; --warnbg:#2b1d0a; --t1:#f3dbe8; --t2:#c794b3; --t3:#9a6f86; --bd:#34202e; --panel:#130d12; --chip:#1d121a; --lock:#100a0e; --tipbg:#0a060a; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .panel{ background:var(--panel); border:0.5px solid var(--bd); border-radius:9px; padding:12px 14px; margin-bottom:10px; position:relative; }
+  .lbl{ font-size:12px; color:var(--t2); margin-bottom:8px; }
+  .seg{ display:flex; gap:3px; background:var(--panel); border:0.5px solid var(--bd); border-radius:7px; padding:3px; }
+  .seg .pill{ font-size:11px; padding:2px 9px; border-radius:5px; color:var(--t3); cursor:pointer; user-select:none; }
+  .seg .pill.on{ background:var(--infobg); color:var(--info); border:0.5px solid var(--info); }
+  .help{ position:absolute; top:9px; right:11px; width:16px; height:16px; border-radius:50%; border:0.5px solid var(--bd); color:var(--t3); font-size:11px; line-height:15px; text-align:center; cursor:help; }
+  .help:hover, .help:focus{ color:var(--info); border-color:var(--info); outline:none; }
+  .help:hover::after, .help:focus::after{ content:attr(data-tip); position:absolute; top:135%; right:0; background:var(--tipbg); color:var(--t1); border:0.5px solid var(--info); padding:7px 10px; border-radius:7px; font:12px/1.35 system-ui,sans-serif; width:max-content; max-width:300px; white-space:normal; z-index:60; box-shadow:0 8px 24px -8px #000; }
+  .nd{ position:relative; flex:1; min-width:110px; border-radius:7px; padding:8px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .nd:hover::after, .nd:focus::after{ content:attr(data-tip); position:absolute; top:112%; left:50%; transform:translateX(-50%); background:var(--tipbg); color:var(--t1); border:0.5px solid var(--info); padding:7px 10px; border-radius:7px; font:11.5px/1.35 system-ui,sans-serif; width:max-content; max-width:280px; white-space:normal; z-index:55; box-shadow:0 8px 24px -8px #000; text-align:left; }
+  .grid5{ display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+  .grid3{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-bottom:10px; }
+  .row{ display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+  .badge{ font-size:11px; font-weight:600; text-transform:uppercase; }
+  .mono{ font-family:var(--mono); }
+  code{ font-family:var(--mono); font-size:12px; background:var(--bg); border:0.5px solid var(--bd); border-radius:6px; padding:6px 10px; }
+  .hidden{ display:none; }
+</style>
+</head>
+<body>
+<div class="dash mint" id="dash">
+
+  <div class="row" style="justify-content:space-between;padding-bottom:12px;border-bottom:0.5px solid var(--bd);margin-bottom:12px;">
+    <div class="row">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--info)" stroke-width="2"><path d="M4 12a8 8 0 0 1 8-8M4 12a8 8 0 0 0 8 8"/><circle cx="12" cy="12" r="2" fill="var(--info)" stroke="none"/></svg>
+      <div><div style="font-weight:500;">GigaCode flow · observer</div><div class="mono" style="font-size:12px;color:var(--t2);" id="sess">сессия — · /stream</div></div>
+    </div>
+    <div class="row">
+      <div class="seg"><span class="pill on" data-theme="mint" tabindex="0">mint</span><span class="pill" data-theme="pink" tabindex="0">ultra-pink ♥</span></div>
+      <span id="live" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ok);background:var(--okbg);padding:4px 10px;border-radius:6px;"><span style="width:8px;height:8px;border-radius:50%;background:var(--ok)"></span><span id="livetxt">онлайн</span></span>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="taskPanel">
+    <span class="help" tabindex="0" data-tip="Задача из intake.json: тип, цель (scope_intent), критерии приёмки и understanding — пересказ задачи агентом своими словами.">?</span>
+    <div class="row" style="margin-bottom:8px;" id="taskHead"></div>
+    <div class="row" style="margin-bottom:8px;" id="taskAcc"></div>
+    <div id="taskUnd" style="font-size:12px;color:var(--t2);border-left:2px solid var(--bd);padding-left:8px;"></div>
+  </div>
+
+  <div class="panel hidden" id="blockPanel" style="background:var(--badbg);border-color:var(--bad);">
+    <span class="help" tabindex="0" data-tip="Текущий блокер: невыполненное условие входа в стадию. Команда снимает блок — подтверждение человеком вне сессии агента (сам агент не может: .gigacode защищён гейтом).">?</span>
+    <div class="row"><span style="font-size:20px;">⛔</span><div style="flex:1;min-width:200px;"><div style="font-weight:500;color:var(--bad);" id="blockMsg"></div></div><code id="blockCmd"></code></div>
+    <div id="confirm-actions" style="display:none; margin-top:6px">
+      <button id="btn-copy" type="button" style="padding:4px 10px;border-radius:6px;background:var(--chip);color:var(--t1);border:0.5px solid var(--bd);cursor:pointer;font-size:12px;margin-right:6px;">Скопировать команду</button>
+      <button id="btn-confirm" type="button" style="display:none;padding:4px 10px;border-radius:6px;background:var(--infobg);color:var(--info);border:0.5px solid var(--info);cursor:pointer;font-size:12px;margin-right:6px;">Подтвердить</button>
+      <input id="pin-input" type="password" placeholder="PIN из терминала observer" style="display:none; width:14em;padding:4px 8px;border-radius:6px;background:var(--panel);color:var(--t1);border:0.5px solid var(--bd);font-family:var(--mono);font-size:12px;margin-right:6px;" maxlength="6" autocomplete="off">
+      <span id="confirm-msg" style="color:var(--t2);font-size:12px;"></span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <span class="help" tabindex="0" data-tip="Сводка по сессии из журнала решений: счётчики block/ask/allow, темп (решений в минуту), простой (сек с последнего решения), длительность сессии, инструменты.">?</span>
+    <div class="lbl">пульс сессии</div>
+    <div class="grid5" id="vitals"></div>
+  </div>
+
+  <div class="panel">
+    <span class="help" tabindex="0" data-tip="Фазы флоу: intake → contract → implement → delivery. implement — производная фаза (нет в stages.json), выводится из правок кода; verify — внутри delivery. Карточки фаз раскрывают шаги и документы.">?</span>
+    <div class="lbl">граф флоу</div>
+    <div id="nowstrip" style="margin-bottom:12px;"></div>
+    <div class="row" style="align-items:stretch;gap:4px;" id="phases"></div>
+    <div id="cards" style="margin-top:12px;"></div>
+    <div style="margin-top:12px;border-top:0.5px solid var(--bd);padding-top:9px;">
+      <div class="row" style="justify-content:space-between;">
+        <div class="lbl" style="margin:0;">прохождение гейтов</div>
+        <div style="font-size:10px;color:var(--t3);"><span style="color:var(--ok)">●</span> ок · <span style="color:var(--warn)">●</span> ask · <span style="color:var(--bad)">●</span> block · <span style="color:var(--t3)">●</span> —</div>
+      </div>
+      <div id="gates" style="display:flex;gap:5px;flex-wrap:wrap;font-family:var(--mono);font-size:11px;margin-top:7px;"></div>
+    </div>
+    <div style="margin-top:12px;border-top:0.5px solid var(--bd);padding-top:9px;">
+      <div id="docshdr" style="font-size:11px;color:var(--info);cursor:pointer;" tabindex="0">▾ документы флоу</div>
+      <div id="docs" style="margin-top:8px;"></div>
+    </div>
+  </div>
+
+  <div class="grid3">
+    <div class="panel" style="margin-bottom:0;">
+      <span class="help" tabindex="0" data-tip="Сколько раз агента останавливали на Stop в этой сессии против лимита stop_block_budget (router.config.json). Лимит читается живьём.">?</span>
+      <div class="lbl">бюджет остановок</div><div id="budget"></div></div>
+    <div class="panel" style="margin-bottom:0;">
+      <span class="help" tabindex="0" data-tip="Границы изменений из контракта: scope_globs и modules. Пофайловая адгезия (зелёный/красный по каждому файлу) — в планах.">?</span>
+      <div class="lbl">scope против контракта</div><div class="mono" style="font-size:12px;" id="scope"></div></div>
+    <div class="panel" style="margin-bottom:0;">
+      <span class="help" tabindex="0" data-tip="verdict.json: pass/fail + механические risk-поля. Пишет gate_verdict из реальных тестов на Stop (это верификация, не отдельная стадия).">?</span>
+      <div class="lbl">вердикт</div><div style="font-size:12px;" id="verdict"></div></div>
+  </div>
+
+  <div class="panel">
+    <span class="help" tabindex="0" data-tip="Лента решений из журнала, сгруппирована по дорожкам сессия / фича / агент. block и ask подсвечены. Чипы — фильтр по типу решения.">?</span>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+      <div class="lbl" style="margin:0;">решения по дорожкам</div>
+      <div class="row" style="gap:6px;" id="filters"></div>
+    </div>
+    <div id="lanes"></div>
+  </div>
+
+  <div id="docmodal" style="position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:200;display:none;align-items:center;justify-content:center;padding:24px;">
+    <div style="background:var(--panel);border:0.5px solid var(--info);border-radius:9px;max-width:860px;width:100%;max-height:82vh;display:flex;flex-direction:column;">
+      <div class="row" style="justify-content:space-between;padding:10px 14px;border-bottom:0.5px solid var(--bd);">
+        <span id="docmodaltitle" class="mono" style="color:var(--info);"></span>
+        <span id="docmodalclose" tabindex="0" style="cursor:pointer;color:var(--t2);">✕ закрыть</span>
+      </div>
+      <pre id="docmodalbody" class="mono" style="margin:0;padding:12px 14px;overflow:auto;font-size:12px;color:var(--t1);white-space:pre-wrap;"></pre>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  var dash = document.getElementById("dash");
+  var byId = function(i){ return document.getElementById(i); };
+  var esc = function(s){ var d=document.createElement("div"); d.textContent = (s==null?"":String(s)); return d.innerHTML.replace(/"/g, "&quot;"); };
+  var filter = "all";
+  var lastSnap = null;
+
+  // Plain-language description of what happens in each flow stage (keyed by stage id
+  // from stages.json). Delivery is the opaque one: it folds verification + validation
+  // + delivery, and implement has no node — both are spelled out here.
+  var STAGE_INFO = {
+    intake:   "Сбор задачи. Агент заполняет intake.json (тип, цель, критерии приёмки, understanding — пересказ задачи своими словами) и черновик OpenSpec proposal.md. Человек подтверждает понимание: confirm.py intake.",
+    contract: "Заморозка scope. Агент драфтит contract.json (scope_globs, modules) и OpenSpec design.md/tasks.md — границы изменений и план работ. Человек подтверждает (confirm.py contract); после этого контракт (и design/tasks) заморожены.",
+    delivery: "Финал и сдача. Вход требует verdict.json result=pass — его пишет gate_verdict из РЕАЛЬНЫХ тестов на Stop (это верификация). Там же на Stop результат валидируется: diff ⊆ scope, тесты прогнаны, manifest ⇿ диск (validate_development_output). Стадия пишет pr-summary.md."
+  };
+  var SUB = { current:"текущая", done:"пройдена", ready:"готова", locked:"заблокирована" };
+
+  // Turn a machine predicate label into plain Russian for humans.
+  function humanize(label){
+    var H = {
+      "intake_complete":   "intake.json заполнен (обязательные поля)",
+      "contract_complete": "contract.json заполнен (scope_globs, modules)",
+      "approval:intake":   "человек подтвердил понимание задачи (confirm.py intake)",
+      "approval:contract": "человек подтвердил контракт / scope (confirm.py contract)",
+      "verdict:pass":      "вердикт тестов = pass (verdict.json)",
+      "verdict_pass":      "вердикт тестов = pass (verdict.json)"
+    };
+    if(H[label]) return H[label];
+    if(label && label.indexOf("approval:")===0) return "подтверждение человеком: "+label.slice(9);
+    if(label && label.indexOf("file_exists:")===0) return "есть файл "+label.slice(12);
+    return label;
+  }
+
+  // --- theme ---
+  var saved = null;
+  try { saved = localStorage.getItem("observer-theme"); } catch(e){}
+  if(saved === "pink"){ dash.className = "dash pink"; }
+  function applyThemePills(){
+    Array.prototype.forEach.call(document.querySelectorAll(".seg .pill"), function(p){
+      p.classList.toggle("on", dash.classList.contains(p.getAttribute("data-theme")));
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll(".seg .pill"), function(p){
+    function set(){ var t=p.getAttribute("data-theme"); dash.className="dash "+t;
+      try{ localStorage.setItem("observer-theme", t); }catch(e){} applyThemePills(); }
+    p.addEventListener("click", set);
+    p.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); set(); } });
+  });
+  applyThemePills();
+
+  // --- renderers ---
+  var DEC_COLOR = { block:"var(--bad)", ask:"var(--warn)", allow:"var(--ok)" };
+
+  function renderTask(ik){
+    var p = byId("taskPanel");
+    if(!ik){ p.classList.add("hidden"); return; }
+    p.classList.remove("hidden");
+    byId("taskHead").innerHTML =
+      '<span style="font-size:11px;font-weight:600;text-transform:uppercase;color:var(--info);background:var(--infobg);padding:2px 8px;border-radius:5px;">'+esc(ik.task_type)+'</span>'+
+      '<span class="mono" style="color:var(--t2);">'+esc(lastSnap?lastSnap.slug:"")+'</span>'+
+      '<span style="font-weight:500;font-size:14px;">'+esc(ik.scope_intent)+'</span>';
+    byId("taskAcc").innerHTML = (ik.acceptance||[]).map(function(a){
+      return '<span style="font-size:11px;color:var(--t2);background:var(--chip);padding:2px 8px;border-radius:5px;">✓ '+esc(a)+'</span>'; }).join("");
+    byId("taskUnd").innerHTML = ik.understanding ?
+      '<span style="color:var(--t3)">понимание задачи:</span> '+esc(ik.understanding) : "";
+  }
+
+  function renderBlocker(b){
+    var p = byId("blockPanel");
+    if(!b || !b.active){ p.classList.add("hidden"); return; }
+    p.classList.remove("hidden");
+    byId("blockMsg").innerHTML = "Заблокировано: стадия <b>"+esc(b.stage)+"</b> ждёт: <b style=\"color:var(--warn)\">"+esc(humanize(b.unmet))+"</b>";
+    var c = byId("blockCmd");
+    if(b.command){ c.style.display=""; c.textContent = b.command; } else { c.style.display="none"; }
+    renderConfirmActions(b);
+  }
+
+  function tile(label, value, sub){
+    return '<div style="min-width:0;"><div style="font-size:11px;color:var(--t3);">'+esc(label)+
+      '</div><div style="font-size:18px;font-weight:500;">'+value+'</div>'+(sub?'<div style="font-size:11px;">'+sub+'</div>':'')+'</div>';
+  }
+  function renderVitals(v){
+    if(!v){ byId("vitals").innerHTML=""; return; }
+    var tools = Object.keys(v.tools||{}).map(function(k){ return esc(k)+" "+v.tools[k]; }).join(" · ") || "—";
+    byId("vitals").innerHTML =
+      tile("решения", v.total, '<span style="color:var(--bad)">'+v.block+'b</span> · <span style="color:var(--warn)">'+v.ask+'a</span> · <span style="color:var(--ok)">'+v.allow+'✓</span>') +
+      tile("темп", v.per_min+'<span style="font-size:11px;color:var(--t2)">/мин</span>') +
+      tile("простой", (v.idle_sec==null?"—":v.idle_sec+"с")) +
+      tile("сессия", Math.round((v.session_sec||0)/60)+"м") +
+      tile("инструменты", '<span style="font-size:12px;">'+tools+'</span>');
+  }
+
+  var DOC_STATE = { present:["✓","var(--ok)"], approved:["✓ approved","var(--ok)"],
+    frozen:["✓ заморожен","var(--ok)"], pending:["☐ ещё нет","var(--t3)"],
+    optional:["☐ опц.","var(--t3)"] };
+  var PHASE_ORDER = ["intake","contract","implement","delivery"];
+
+  // Build the 4-phase view: real stages from snapshot + synthetic implement.
+  function phaseModel(snap){
+    var byId2 = {}; ((snap.stage&&snap.stage.stages)||[]).forEach(function(s){ byId2[s.id]=s; });
+    var current = snap.stage && snap.stage.current;
+    var im = snap.implement;
+    var val = snap.validation || {};
+    var allDone = val.diff_in_scope===true && val.tests_pass===true && val.manifest_complete===true;
+    return PHASE_ORDER.map(function(id){
+      if(id==="implement"){
+        var active = im && im.active;
+        return {id:id, state: active?"current":(byId2.delivery&&byId2.delivery.enterable?"done":"locked")};
+      }
+      var st = byId2[id];
+      if(!st) return {id:id, state:"locked"};
+      var isCur = st.id===current && !(im&&im.active);
+      // delivery is "done" (green) when all validate conditions hold, not just enterable
+      if(id==="delivery" && allDone) return {id:id, state:"done"};
+      var done = st.enterable && current && st.order < ((byId2[current]||{}).order||99);
+      return {id:id, state: isCur?"current":(done?"done":(st.enterable?"ready":"locked"))};
+    });
+  }
+  function pcolors(state){
+    if(state==="current") return ["var(--infobg)","var(--info)","2px solid var(--info)","●"];
+    if(state==="done"||state==="ready") return ["var(--okbg)","var(--ok)","0.5px solid var(--ok)","✓"];
+    return ["var(--lock)","var(--t3)","0.5px solid var(--bd)","🔒"];
+  }
+  function renderPhases(snap){
+    var g = byId("phases"); g.innerHTML = "";
+    phaseModel(snap).forEach(function(p, i){
+      if(i>0) g.insertAdjacentHTML("beforeend", '<div style="display:flex;align-items:center;color:var(--t3);">→</div>');
+      var c = pcolors(p.state);
+      g.insertAdjacentHTML("beforeend",
+        '<div class="nd" tabindex="0" data-tip="'+esc(STAGE_INFO[p.id]||p.id)+'" style="background:'+c[0]+';border:'+c[2]+';">'+
+        '<div style="color:'+c[1]+';font-weight:500;">'+c[3]+' '+esc(p.id)+'</div>'+
+        '<div style="font-size:11px;color:'+c[1]+';opacity:.85">'+esc(SUB[p.state]||p.state)+'</div></div>');
+    });
+  }
+  function docChip(d){
+    var st = DOC_STATE[d.state] || ["?","var(--t3)"];
+    var prog = d.progress ? " "+esc(d.progress) : "";
+    var clickable = (d.state==="present"||d.state==="approved"||d.state==="frozen");
+    var name = clickable
+      ? '<a class="doclink" tabindex="0" data-path="'+esc(d.path)+'" style="cursor:pointer;font-family:var(--mono);font-size:10px;color:var(--info);border-bottom:1px dotted var(--info)">'+esc(d.label)+'</a>'
+      : '<span style="font-family:var(--mono);font-size:10px;color:var(--t3)">'+esc(d.label)+'</span>';
+    return '<span style="background:var(--lock);border:0.5px solid var(--bd);border-radius:6px;padding:5px 8px;color:'+st[1]+'">'+name+' '+esc(st[0])+prog+'</span>';
+  }
+  function renderCards(snap){
+    var docs = snap.documents || [];
+    function ofPhase(p){ return docs.filter(function(d){ return d.phase===p; }); }
+    var im = snap.implement;
+    var html = "";
+    // openspec docs card (no dedicated "plan" phase any more: proposal.md lives
+    // under intake, design.md/tasks.md live under contract -- see documents() in observer.py)
+    var openspecDocs = docs.filter(function(d){ return d.family==="openspec"; });
+    if(openspecDocs.length) html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--ok);border-radius:7px;padding:9px 11px;background:#13161f;margin-bottom:8px;">'+
+      '<div style="font-size:11px;color:var(--t2);margin-bottom:7px;"><b style="color:var(--ok)">OpenSpec</b></div>'+
+      '<div class="row" style="gap:5px;">'+openspecDocs.map(docChip).join("")+'</div></div>';
+    // implement card
+    if(im && im.steps && im.steps.length) html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--info);border-radius:7px;padding:9px 11px;background:#13161f;margin-bottom:8px;">'+
+      '<div style="display:flex;justify-content:space-between;font-size:11px;color:var(--t2);margin-bottom:7px;"><span><b style="color:var(--info)">implement</b> · код</span><span>'+esc(String(im.edits))+' правок · последняя '+(im.last_sec==null?"—":esc(String(im.last_sec))+"с")+'</span></div>'+
+      '<div class="row" style="gap:5px;">'+im.steps.map(function(s){
+        var col = s.decision==="block"?"var(--bad)":(s.decision==="ask"?"var(--warn)":"var(--ok)");
+        return '<span style="background:var(--lock);border:0.5px solid var(--bd);border-radius:6px;padding:5px 8px;color:'+col+'">'+esc(s.decision)+' <span class="mono" style="font-size:10px;color:var(--t2)">'+esc(s.file||s.gate)+'</span></span>';
+      }).join("")+'</div></div>';
+    // delivery card
+    var deliv = ofPhase("delivery");
+    var val = snap.validation || {};
+    var valParts = [
+      {label:"diff⊆scope", ok: val.diff_in_scope},
+      {label:"тесты", ok: val.tests_pass},
+      {label:"manifest", ok: val.manifest_complete}
+    ];
+    var valHtml = valParts.map(function(p){
+      var icon = p.ok === true ? "☑" : (p.ok === false ? "☒" : "☐");
+      var col = p.ok === true ? "var(--ok)" : (p.ok === false ? "var(--bad)" : "var(--t3)");
+      return '<span style="color:'+col+'">'+icon+' '+esc(p.label)+'</span>';
+    }).join(' · ');
+    html += '<div style="border:0.5px solid var(--bd);border-left:2px solid var(--t3);border-radius:7px;padding:9px 11px;background:#13161f;">'+
+      '<div style="font-size:11px;color:var(--t2);margin-bottom:7px;"><b>delivery</b> · verify + validate + сдача</div>'+
+      '<div class="row" style="gap:5px;">'+deliv.map(docChip).join("")+
+      '<span style="background:var(--lock);border:0.5px dashed var(--bd);border-radius:6px;padding:5px 8px;color:var(--t3);font-size:11px;">'+valHtml+'</span></div></div>';
+    byId("cards").innerHTML = html;
+  }
+  function renderGates(snap){
+    byId("gates").innerHTML = (snap.gates||[]).map(function(g){
+      var m = {allow:["var(--okbg)","var(--ok)"], ask:["var(--warnbg)","var(--warn)"], block:["var(--badbg)","var(--bad)"]}[g.decision] || ["var(--lock)","var(--t3)"];
+      return '<span style="border-radius:5px;padding:3px 8px;background:'+m[0]+';color:'+m[1]+';border:0.5px solid '+m[1]+'">'+esc(g.gate)+'</span>';
+    }).join("");
+  }
+  function renderDocs(snap){
+    var docs = snap.documents || [];
+    function fam(f){ return docs.filter(function(d){ return d.family===f; }); }
+    function line(d){
+      var st = DOC_STATE[d.state] || ["?","var(--t3)"]; var prog = d.progress?" "+esc(d.progress):"";
+      var clickable = (d.state==="present"||d.state==="approved"||d.state==="frozen");
+      var nm = clickable ? '<a class="doclink" tabindex="0" data-path="'+esc(d.path)+'" style="cursor:pointer;font-family:var(--mono);font-size:11px;color:var(--info);border-bottom:1px dotted var(--info)">'+esc(d.label)+'</a>'
+                         : '<span style="font-family:var(--mono);font-size:11px;color:var(--t3)">'+esc(d.label)+'</span>';
+      return '<div>'+nm+' <span style="color:'+st[1]+'">'+esc(st[0])+prog+'</span></div>';
+    }
+    byId("docs").innerHTML =
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px 18px;font-size:12px;">'+
+      '<div style="color:var(--t3);font-size:10px;text-transform:uppercase;">OpenSpec</div>'+
+      '<div style="color:var(--t3);font-size:10px;text-transform:uppercase;">артефакты флоу</div>'+
+      '<div>'+fam("openspec").map(line).join("")+'</div><div>'+fam("flow").map(line).join("")+'</div></div>';
+  }
+  function renderNow(snap){
+    var im = snap.implement, d = (snap.decisions||[])[ (snap.decisions||[]).length-1 ];
+    var cur = (snap.stage&&snap.stage.current)||"—";
+    var act = (im&&im.active) ? "implement — правка "+esc((im.steps&&im.steps.length?im.steps[im.steps.length-1].file:"")||"кода") : "фаза "+esc(cur);
+    var last = d ? esc(d.gate||d.kind||"")+" "+esc(d.decision||"") : "—";
+    var b = snap.budget||{};
+    byId("nowstrip").innerHTML = '<div style="display:flex;align-items:center;gap:10px;background:var(--infobg);border:0.5px solid var(--info);border-radius:8px;padding:9px 12px;">'+
+      '<span style="width:8px;height:8px;border-radius:50%;background:var(--info)"></span>'+
+      '<div style="flex:1;min-width:0;"><div style="color:var(--info);font-weight:500;">Сейчас: '+act+'</div>'+
+      '<div style="font-size:11px;color:var(--t2);margin-top:2px;">последнее: '+last+' · бюджет '+(b.used==null?"?":esc(String(b.used)))+'/'+(b.limit==null?"?":esc(String(b.limit)))+'</div></div></div>';
+  }
+
+  function openDoc(path){
+    byId("docmodaltitle").textContent = path;
+    byId("docmodalbody").textContent = "загрузка…";
+    byId("docmodal").style.display = "flex";
+    fetch("/doc?path="+encodeURIComponent(path)).then(function(r){
+      if(!r.ok) throw new Error(r.status); return r.text();
+    }).then(function(t){ byId("docmodalbody").textContent = t; })
+      .catch(function(){ byId("docmodalbody").textContent = "не удалось открыть документ."; });
+  }
+  window.openDoc = openDoc;
+  function closeDoc(){ byId("docmodal").style.display = "none"; }
+
+  function renderBudget(b){
+    if(!b){ byId("budget").innerHTML="нет данных"; return; }
+    var used = b.used==null?"?":b.used, lim = b.limit==null?"?":b.limit;
+    var seg = "";
+    for(var i=0;i<(b.limit||0);i++){ seg += '<div style="flex:1;height:7px;border-radius:4px;background:'+(i<(b.used||0)?"var(--bad)":"var(--bd)")+'"></div>'; }
+    byId("budget").innerHTML = '<div style="display:flex;align-items:baseline;gap:6px;"><span style="font-size:24px;font-weight:500;">'+used+'</span><span style="font-size:12px;color:var(--t2);">из '+lim+'</span></div><div style="display:flex;gap:5px;margin-top:8px;">'+seg+'</div>';
+  }
+
+  function renderScope(s){
+    if(!s){ byId("scope").innerHTML='<span style="color:var(--t3);font-style:italic;">нет contract.json</span>'; return; }
+    byId("scope").innerHTML = (s.scope_globs||[]).map(function(g){ return '<div style="color:var(--ok)">✓ '+esc(g)+'</div>'; }).join("") +
+      '<div style="color:var(--t2);margin-top:4px;">модули: '+esc((s.modules||[]).join(", "))+'</div>';
+  }
+
+  function renderVerdict(v){
+    if(!v){ byId("verdict").innerHTML='<span style="color:var(--t3);font-style:italic;">ещё нет — появится после прогона тестов на Stop (gate_verdict).</span>'; return; }
+    var col = v.result==="pass"?"var(--ok)":"var(--bad)";
+    var risk = Object.keys(v.risk||{}).map(function(k){ return esc(k)+": "+esc(v.risk[k]); }).join(", ");
+    byId("verdict").innerHTML = '<div style="color:'+col+';font-weight:600;text-transform:uppercase;">'+esc(v.result)+'</div><div style="color:var(--t2);margin-top:4px;font-size:11px;">'+esc(risk)+'</div>';
+  }
+
+  function decisionRow(d){
+    var c = DEC_COLOR[d.decision] || "var(--t2)";
+    var hi = (d.decision==="block"||d.decision==="ask");
+    var why = d.reason ? '<div style="font-size:12px;color:var(--t2);margin-top:2px;">→ '+esc(d.reason)+'</div>' : "";
+    return '<div style="padding:6px 8px;border-left:2px solid '+(hi?c:"var(--bd)")+';'+(hi?'background:'+(d.decision==="block"?"var(--badbg)":"var(--warnbg)")+';':'')+'margin-bottom:4px;">'+
+      '<div class="row"><span class="mono" style="color:var(--t3);font-size:12px;">'+esc((d.ts||"").slice(11,19))+'</span>'+
+      '<span class="badge" style="color:'+c+';">'+esc(d.decision)+'</span>'+
+      '<span style="font-weight:500;">'+esc(d.gate||d.kind||"-")+'</span>'+
+      '<span class="mono" style="color:var(--t2);font-size:12px;">'+esc(d.tool||"")+'</span></div>'+why+'</div>';
+  }
+  function laneKey(d){ return (d.feature||"-")+" · "+(d.agent||"-"); }
+  function renderLanes(decisions){
+    var lanes = {};
+    (decisions||[]).forEach(function(d){
+      if(filter!=="all" && d.decision!==filter) return;
+      var k = laneKey(d); (lanes[k] = lanes[k] || []).push(d);
+    });
+    var html = Object.keys(lanes).map(function(k){
+      return '<div style="color:var(--t2);font-size:12px;margin:8px 0 6px;">▸ '+esc(k)+'</div>'+lanes[k].map(decisionRow).join("");
+    }).join("");
+    byId("lanes").innerHTML = html || '<div style="color:var(--t3);font-style:italic;">нет решений</div>';
+  }
+  function renderFilters(){
+    var fs = [["all","все"],["block","block"],["ask","ask"],["allow","allow"]];
+    byId("filters").innerHTML = fs.map(function(f){
+      var on = filter===f[0];
+      return '<span class="pill'+(on?" on":"")+'" data-f="'+f[0]+'" tabindex="0" style="font-size:12px;padding:3px 11px;border-radius:6px;'+(on?"":"color:var(--t2);")+'">'+f[1]+'</span>';
+    }).join("");
+    Array.prototype.forEach.call(byId("filters").querySelectorAll(".pill"), function(b){
+      function act(){ filter=b.getAttribute("data-f"); renderFilters(); if(lastSnap) renderLanes(lastSnap.decisions); }
+      b.addEventListener("click", act);
+      b.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); act(); } });
+    });
+  }
+
+  function render(snap){
+    lastSnap = snap;
+    byId("sess").textContent = "сессия "+(snap.session||"—")+" · /stream";
+    renderTask(snap.intake);
+    renderBlocker(snap.blocker);
+    renderVitals(snap.vitals);
+    renderNow(snap);
+    renderPhases(snap);
+    renderCards(snap);
+    renderGates(snap);
+    renderDocs(snap);
+    renderBudget(snap.budget);
+    renderScope(snap.scope);
+    renderVerdict(snap.verdict);
+    renderLanes(snap.decisions);
+  }
+
+  renderFilters();
+
+  byId("docmodalclose").addEventListener("click", closeDoc);
+  byId("docmodal").addEventListener("click", function(e){ if(e.target===byId("docmodal")) closeDoc(); });
+  document.addEventListener("keydown", function(e){ if(e.key==="Escape") closeDoc(); });
+  // delegated doc-link open: path travels in a data-attribute (esc-safe), never in an inline handler string
+  function docLinkFromEvent(e){ var a=e.target.closest&&e.target.closest("a.doclink"); return a&&a.getAttribute("data-path"); }
+  document.addEventListener("click", function(e){ var p=docLinkFromEvent(e); if(p){ e.preventDefault(); openDoc(p); } });
+  document.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ var p=docLinkFromEvent(e); if(p){ e.preventDefault(); openDoc(p); } } });
+  (function(){
+    var hdr = byId("docshdr"), box = byId("docs");
+    var open = true; try { open = localStorage.getItem("observer-docs")!=="0"; } catch(e){}
+    function apply(){ box.style.display = open?"":"none"; hdr.textContent = (open?"▾":"▸")+" документы флоу"; }
+    function tog(){ open=!open; try{ localStorage.setItem("observer-docs", open?"1":"0"); }catch(e){} apply(); }
+    hdr.addEventListener("click", tog);
+    hdr.addEventListener("keydown", function(e){ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); tog(); } });
+    apply();
+  })();
+
+  // --- confirm actions ---
+  var CONFIRM_CFG = {confirm_enabled: false, pin_required: true};
+  var LAST_BLOCKER = null;
+  fetch('/api/config').then(function(r){ return r.json(); })
+    .then(function(c){ CONFIRM_CFG = c; if(LAST_BLOCKER) renderConfirmActions(LAST_BLOCKER); })
+    .catch(function(){});
+
+  function parseConfirmCmd(cmd){
+    var m = /confirm\.py\s+(\S+)\s+(\S+)\s*$/.exec(cmd || '');
+    return m ? {stage: m[1], slug: m[2]} : null;
+  }
+
+  function renderConfirmActions(b){
+    LAST_BLOCKER = b;
+    var box = byId('confirm-actions');
+    var btn = byId('btn-confirm');
+    var parsed = b && parseConfirmCmd(b.command);
+    box.style.display = parsed ? '' : 'none';
+    btn.style.display = (parsed && CONFIRM_CFG.confirm_enabled) ? '' : 'none';
+    if (parsed) btn.textContent = 'Подтвердить ' + parsed.stage;
+  }
+
+  function setConfirmMsg(text){
+    byId('confirm-msg').textContent = text;
+  }
+
+  function confirmNow(){
+    var parsed = LAST_BLOCKER && parseConfirmCmd(LAST_BLOCKER.command);
+    if (!parsed) return;
+    var pinEl = byId('pin-input');
+    var pin = sessionStorage.getItem('gc_confirm_pin') || pinEl.value || '';
+    if (CONFIRM_CFG.pin_required && !pin){
+      pinEl.style.display = '';
+      pinEl.focus();
+      setConfirmMsg('введите PIN из терминала observer');
+      return;
+    }
+    fetch('/api/confirm', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({stage: parsed.stage, slug: parsed.slug, pin: pin})
+    }).then(function(r){
+      if (r.status === 200){
+        sessionStorage.setItem('gc_confirm_pin', pin);
+        pinEl.style.display = 'none';
+        setConfirmMsg('подтверждено: ' + parsed.stage + ' / ' + parsed.slug);
+      } else if (r.status === 403){
+        sessionStorage.removeItem('gc_confirm_pin');
+        pinEl.style.display = '';
+        pinEl.value = '';
+        setConfirmMsg('неверный PIN');
+      } else {
+        setConfirmMsg('ошибка: HTTP ' + r.status);
+      }
+    }).catch(function(){ setConfirmMsg('сервер недоступен'); });
+  }
+
+  function copyConfirmCmd(){
+    var cmd = LAST_BLOCKER && LAST_BLOCKER.command;
+    if (!cmd) return;
+    navigator.clipboard.writeText(cmd).then(
+      function(){ setConfirmMsg('команда скопирована'); },
+      function(){ setConfirmMsg(cmd); });
+  }
+
+  byId('btn-confirm').addEventListener('click', confirmNow);
+  byId('btn-copy').addEventListener('click', copyConfirmCmd);
+  byId('pin-input').addEventListener('keydown', function(e){
+    if (e.key === 'Enter') confirmNow();
+  });
+
+  // --- SSE ---
+  function setLive(on){
+    var el=byId("live"), t=byId("livetxt");
+    t.textContent = on?"онлайн":"переподключение…";
+    el.style.color = on?"var(--ok)":"var(--t3)";
+    el.style.background = on?"var(--okbg)":"var(--chip)";
+  }
+  var es = new EventSource("/stream");
+  es.addEventListener("snapshot", function(e){ setLive(true); try{ render(JSON.parse(e.data)); }catch(err){} });
+  es.addEventListener("decision", function(e){
+    setLive(true);
+    if(!lastSnap) return;
+    try{ var d=JSON.parse(e.data); lastSnap.decisions = (lastSnap.decisions||[]).concat([d]).slice(-40); renderLanes(lastSnap.decisions); }catch(err){}
+  });
+  es.onerror = function(){ setLive(false); };
+})();
+</script>
+</body>
+</html>

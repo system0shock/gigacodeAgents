@@ -38,9 +38,15 @@
 npm install -g @fission-ai/openspec@1.4.1
 ```
 
-Это **OpenSpec CLI** — валидирует спецификации (`openspec validate --strict`).
-Без него гейт `gate_spec_structure` не падает, а пропускает валидацию с записью
-в журнал (вы увидите пометку «strict-валидация пропущена»).
+Это **OpenSpec CLI** — валидирует спецификации (`openspec validate --strict`) и
+отвечает на «apply-ready?» (готов ли план к реализации). Без CLI на PATH обе
+проверки деградируют в мягкий пропуск, а не в блок: `gate_spec_structure`
+пропускает strict-валидацию с записью в журнал («strict-валидация
+пропущена»), а `gate_stage_order` заменяет apply-ready-проверку на простую
+проверку «файл `tasks.md` существует» (тоже с записью в журнал —
+`apply_ready_cli_unavailable`). Стоп «план обязан быть apply-ready» в этом
+режиме фактически не работает — для полного enforcement поставьте OpenSpec
+CLI.
 
 **Опциональные** (каждая включает дополнительную возможность; без неё — graceful
 fallback):
@@ -84,7 +90,9 @@ python scripts/build_module_map.py       # граф -> .gigacode/context/module-
 
 ### Шаг 2. Поставьте шаблон в репозиторий
 
-Шаблон — это набор каталогов, которые копируются в корень вашего проекта:
+Перенесите содержимое `modules/development/` в корень проекта, не копируя
+временные каталоги (`.pytest_cache`, `__pycache__`). Существующие файлы вроде
+`.gitignore` объединяйте, а не перезаписывайте вслепую. В рабочем проекте нужны:
 
 ```text
 .gigacode/   настройки, хуки (роутер + гейты), скиллы, команды, агенты
@@ -92,6 +100,9 @@ openspec/    конфиг и каталог спецификаций
 rules/       правила: git-safety, language-policy, development-flow, openspec,
              code-style, testing
 scripts/     билдер карты модулей + smoke-проверки
+docs/        пользовательская справка, шаблоны и будущие артефакты задач
+AGENTS.md    сквозной контракт главной сессии
+.serena/     конфигурация Serena (опционально)
 ```
 
 После копирования адаптируйте под команду (детали — в `README.md`):
@@ -119,7 +130,33 @@ scripts/     билдер карты модулей + smoke-проверки
 > трогать не нужно. Сам гейт под self-protect — правьте его вручную/из-под
 > человека, как любой enforcement-файл.
 
-### Шаг 3. Проверьте установку
+`AGENTS.md` на корне модуля — отдельный cross-cutting контракт (сквозные
+инварианты, матрица опциональных инструментов с fallback, триггеры
+делегирования, экономия контекста); он не входит в `RULE_FILES` и инжектится
+`gate_context_inject` первым элементом контекста на `SessionStart` — до правил
+из `rules/`, только для главной сессии (сабагенты его не получают, у них своя
+роль в `.gigacode/agents/*.md`). Редактируется командой как обычный файл в
+корне.
+
+### Шаг 3. Настройте quality gates
+
+Поставляемый `.gigacode/quality-gates.json` — **демонстрационный Gradle-профиль,
+а не автоопределение стека**. До первой задачи человек должен настроить как
+минимум `test.command`, `test.single_command` и `test_globs`. Для монорепозитория
+добавьте карту `test.reactor.modules`; неизвестные пути намеренно откатываются
+на полный `test.command`.
+
+Проверьте конфигурацию тем же resolver'ом, который использует Stop-гейт:
+
+```bash
+python .gigacode/hooks/gates/test_preflight.py --suite --all --dry-run
+python .gigacode/hooks/gates/test_preflight.py --suite --all
+```
+
+Полная схема, плоский и reactor-примеры, env/cwd и диагностика bug-repro — в
+[`quality-gates.md`](quality-gates.md).
+
+### Шаг 4. Проверьте установку
 
 ```powershell
 .\scripts\smoke-check.ps1      # Windows
@@ -134,7 +171,7 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 > сборки GigaCode с матчерами в `router.config.json` — см. раздел «Проверка
 > семантики хуков» в `README.md` (`hook_probe.py`).
 
-### Шаг 4. Запустите первую задачу
+### Шаг 5. Запустите первую задачу
 
 Откройте сессию GigaCode в корне репозитория (`gigacode`) и наберите:
 
@@ -173,6 +210,11 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 просто новый файл в `gates/` + строка в конфиге). Каждое решение пишется в
 `.gigacode/logs/decisions.jsonl`.
 
+Журнал ротируется по капу `journal_max_bytes` (дефолт 5 MB) на старте сессии:
+предыдущее поколение сохраняется как `logs/decisions.1.jsonl` и перезаписывается
+при следующей ротации. Счётчики (`overshoot`, stop-бюджет) живут в router-state,
+а не в самом журнале, поэтому от его полноты или ротации не зависят.
+
 | Гейт | Когда | Что делает |
 |---|---|---|
 | `git_guard` | перед Bash/Shell и записью файла | **блок** деструктивного git и разрушения/правок репозитория |
@@ -184,6 +226,10 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 | `gate_existing_code` | перед созданием нового файла | **advisory**: «похожий символ/Kafka-топик уже есть в X» |
 | `gate_context_inject` | старт сессии / субагента, запрос | инъекция правил, карты модулей, активных changes |
 | `preflight_check` | отправка запроса | **блок** пустой/невалидной dev-задачи |
+| `gate_stage_order` | перед записью файла, завершение | **блок**: запись артефакта следующей стадии до выполнения условия входа (intake_complete, approval, verdict); **блок**: правка замороженного `contract.json` после подтверждения (frozen_after) |
+| `gate_scope_guard` | перед записью файла | **ask**: code-файл вне замороженного `scope_globs` |
+| `gate_verdict` | завершение | выбирает reactor-команду по изменённым модулям или безопасный полный `test.command`, запускает её и пишет машинный `verdict.json` (delivery блокирует stage_order) |
+| `gate_integrity` | завершение | **блок** при расхождении `.gigacode/**` с манифестом целостности (fail-open, пока манифест не создан) |
 
 Принцип: **блокирует только детерминированное** (git, валидатор спеки, линтер,
 сборка). Эвристики (`clean_code`, `existing_code`) — только предупреждение,
@@ -222,14 +268,18 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 Авторитетная спека ведётся через OpenSpec и живёт отдельно от рабочих заметок:
 
 - изменение оформляется как **change** в `openspec/changes/<id>/` (`proposal.md`,
-  `tasks.md`, дельты требований);
+  дельты требований, `tasks.md`, и `design.md` — **когда есть архитектурное
+  решение/trade-off/риск**; для механической правки design опускается,
+  openspec не требует его для apply), в две фазы, привязанные к чекпойнтам
+  флоу: `proposal.md` + дельты — на intake; `design.md` (если нужен) + `tasks.md`
+  — на contract;
 - не идёт в работу, пока `openspec validate <id> --strict` не зелёный;
 - после завершения **архивируется** (`openspec archive`) в `openspec/specs/` —
   так накапливается «текущая истина» по каждой capability.
 
-Рабочий процесс скиллов: `/opsx:propose "<идея>"` → заполнить и
-`openspec validate <id> --strict` → `/opsx:apply` → `/opsx:archive`. Правила
-формата — в `rules/openspec.md`.
+Рабочий процесс скиллов: `/opsx:propose "<идея>"` (фаза intake → фаза contract,
+по чекпойнтам дев-флоу) → `openspec validate <id> --strict` → `/opsx:apply` →
+`/opsx:archive`. Правила формата — в `rules/openspec.md`.
 
 ### Артефакты разработки
 
@@ -238,7 +288,7 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 
 | Файл | Что внутри |
 |---|---|
-| `journal.md` | контекст, карта влияния, план и ход работы |
+| `journal.md` | контекст, карта влияния, ссылка на план (OpenSpec change) и ход работы |
 | `verification.md` | какие проверки прогнали, результаты, что пропущено и почему |
 | `pr-summary.md` | готовый текст для PR |
 
@@ -260,9 +310,11 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 
 Пошагово — что происходит в сессии и где включается контроль.
 
-**1. Старт сессии.** Хук `SessionStart` инжектит в контекст правила проекта
-(git-safety, language-policy, development-flow) и карту модулей. Агент сразу
-знает ограничения и архитектуру.
+**1. Старт сессии.** Хук `SessionStart` инжектит в контекст
+правила проекта (development-flow — включая карту стадий, code-style, testing,
+openspec, language-policy) и карту модулей. git-safety в контекст не инжектится —
+его энфорсит гейт `git_guard` напрямую. Агент сразу знает ограничения и
+архитектуру.
 
 **2. Запуск задачи.** Вы вводите `/develop-feature` / `/fix-bug` (или обычный
 запрос). Хук `preflight_check` проверяет, что в запросе есть минимум вводных:
@@ -270,11 +322,60 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 шаги. Если их нет — **блок с просьбой уточнить** (агент не фантазирует). Вопросы
 задаёт только главная сессия.
 
-**3. План (plan-only).** Готовится OpenSpec-change в `openspec/changes/<id>/`:
-зачем, дизайн, чеклист задач, дельты требований. Спека проходит
-`openspec validate --strict`. На этом этапе кода ещё нет.
+**3. Стадии и человеческие чекпойнты.** Флоу проходит фиксированные стадии;
+перепрыгнуть стоп агент не может — подтверждения даёт человек **во втором
+терминале** (агенту запуск `confirm.py` запрещён):
 
-**4. Реализация (implement).** Перед каждым новым классом/функцией — **поиск
+| Стадия | Артефакт | Чем открывается следующая |
+|---|---|---|
+| **intake** | `docs/development/<slug>/intake.json` + `openspec/changes/<slug>/proposal.md` (+ спек-дельты, id change = slug) | человек: `python .gigacode/hooks/confirm.py intake <slug>` |
+| **contract** (заморозка scope) | `docs/development/<slug>/contract.json` + `openspec/changes/<slug>/tasks.md` (+ `design.md`, если нужен) | человек: `python .gigacode/hooks/confirm.py contract <slug>` |
+| **implement + verify** | код в рамках `scope_globs` + `verification.md` | **машина**: на Stop `gate_verdict` запускает выбранные reactor-тесты либо полный fallback и пишет `verdict.json` |
+| **delivery** | `docs/development/<slug>/pr-summary.md` | открывается только при `verdict.json = pass` |
+
+Рестейт задачи словами агента (in/out scope, открытые вопросы) — то, что вы
+читаете перед подтверждением intake. Для **фичи** он живёт в `proposal.md`
+(секции `## Why` / `## What Changes`; их непустоту проверяет машинный
+`intake_complete`). Для **бага** — в поле `understanding` в `intake.json`
+(набор required-полей зависит от `task_type`, см. `stages.json`).
+
+**Что замораживается подтверждениями (и что нет):**
+
+- `confirm.py intake` фиксирует `proposal.md` и содержимое `intake.json`
+  (привязка по sha256): их правка после подтверждения требует
+  пере-подтверждения.
+- `confirm.py contract` фиксирует `scope_globs` в `contract.json` и, если он
+  был создан, `design.md`. После этого запись кода **вне** `scope_globs`
+  требует явного подтверждения (overshoot-ask), а сам `contract.json`
+  заморожен — тихо расширить scope нельзя.
+- **`tasks.md` НЕ заморожен.** Агент отмечает прогресс (`[x]`) и по ходу
+  implement может корректировать разбивку работ. Это не дыра: менять поведение
+  вне замороженного scope он всё равно не может (это стережёт
+  `gate_scope_guard` + машинный `verdict.json`). Заморожены цель/подход/границы
+  — не гранулярный список задач.
+
+Подтверждать можно не только командой во втором терминале, но и кнопкой в
+обсервере: `python .gigacode/hooks/observer.py --confirm` (PIN печатается в
+терминале обсервера; в браузере вводится один раз за сессию). Детали — в
+QUICK_START, раздел «Обсервер».
+
+Подтверждение привязано к содержимому артефакта (sha256 `intake.json` /
+`contract.json` на момент подтверждения): правка артефакта после подтверждения
+или переиспользование слага для новой задачи делает маркер невалидным —
+чекпойнт нужно подтвердить заново. Маркеры, записанные до этого обновления
+шаблона (без sha256), тоже считаются невалидными разово.
+
+**4. План (двухфазно).** OpenSpec-change в `openspec/changes/<id>/` собирается по
+частям, на тех же двух чекпойнтах: `proposal.md` + дельты требований — на
+intake (до подтверждения); `tasks.md` — на contract (всегда), вместе с
+заморозкой scope. `design.md` пишется тогда же, но **только когда изменение
+несёт реальное решение/trade-off/риск** — для чисто механической правки его
+опускают (OpenSpec не требует его для apply, `applyRequires: ["tasks"]`);
+пустой `design.md` ради галочки — анти-паттерн. К концу contract change
+проходит `openspec validate --strict`. Отдельной стадии `plan` нет — обе
+половины живут внутри intake/contract. На этом этапе кода ещё нет.
+
+**5. Реализация (implement).** Перед каждым новым классом/функцией — **поиск
 существующего** (Serena или `rg`); `gate_existing_code` подсказывает, если
 похожий символ или Kafka-топик уже есть. Во время правок:
 - `git_guard` (PreToolUse) блокирует опасные команды и запись в защищённые пути;
@@ -282,14 +383,14 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 - после каждой записи (PostToolUse) — `gate_lint` (блок при ошибке линтера),
   `gate_clean_code` (предупреждения), strict-валидация затронутого change.
 
-**5. Проверка.** Прогоняются проверки, доказательства фиксируются в
+**6. Проверка.** Прогоняются проверки, доказательства фиксируются в
 `verification.md` (команды и их вывод). Заявление «всё прошло» без доказательств
 в `verification.md` будет заблокировано на завершении.
 
-**6. Завершение (ключевой контроль).** При попытке завершить ход срабатывает
+**7. Завершение (ключевой контроль).** При попытке завершить ход срабатывает
 событие `Stop`. Гейты смотрят на **реальное рабочее дерево** (`git status`), а
 **не на текст сообщения** — нельзя «обойти» проверку, просто не упомянув пути.
-Чтобы завершить, должны выполняться три условия:
+Чтобы завершить, должны выполняться следующие условия:
 
 1. если менялся production-код — существует активный OpenSpec-change, и он
    проходит strict-валидацию (`gate_spec_structure`);
@@ -297,14 +398,16 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
    (`journal.md` / `verification.md` / `pr-summary.md`), без placeholder-маркеров
    (`TODO`/`TBD`/`FIXME`) и с доказательствами проверок
    (`validate_development_output`);
-3. сборка зелёная, если она настроена в `quality-gates.json` (`gate_build`).
+3. сборка зелёная, если она настроена в `quality-gates.json` (`gate_build`);
+4. для задачи с OpenSpec-change произведён `verdict.json` c `result: "pass"` —
+   без него запись `pr-summary.md` (стадия delivery) остаётся заблокированной.
 
 Если условие не выполнено — **блок**, и он **постоянный**: повторные попытки
 завершить ход тоже блокируются, пока причина не устранена (никакой
 автодеградации «после N попыток пропустим»). Все эти причины **чинятся самим
 агентом** — дописать спеку, дополнить артефакты, поправить сборку.
 
-**7. Архивирование.** После мержа `openspec archive` переносит change в
+**8. Архивирование.** После мержа `openspec archive` переносит change в
 `openspec/specs/` — «текущая истина» по capability обновляется.
 
 ### Что слой контроля гарантирует
@@ -324,24 +427,39 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 ## Настройка под ваш стек
 
 Языковая специфика живёт в одном файле `.gigacode/quality-gates.json`, не в коде
-гейтов. Пример для Kotlin/Java + Gradle:
+гейтов. Файл из шаблона — демонстрационный Gradle-профиль: он не означает, что
+стек определился автоматически, и должен быть адаптирован человеком до первой
+задачи. Минимальный плоский вариант для Kotlin/Java + Gradle:
 
 ```json
 {
-  "lint": [
-    { "command": "./gradlew ktlintCheck detekt", "applies_to": ["**/*.kt", "**/*.kts"], "timeout_seconds": 300 },
-    { "command": "./gradlew checkstyleMain", "applies_to": ["**/*.java"], "timeout_seconds": 300 }
-  ],
+  "lint": { "command": "./gradlew ktlintCheck detekt", "applies_to": ["**/*.kt", "**/*.kts", "**/*.java"], "timeout_seconds": 300 },
   "build": { "command": "./gradlew compileKotlin compileTestKotlin", "timeout_seconds": 600 },
-  "test":  { "command": "./gradlew test" },
+  "test": {
+    "command": "./gradlew test",
+    "single_command": "./gradlew test --tests {test_id}",
+    "timeout_seconds": 600,
+    "env": {},
+    "env_passthrough": []
+  },
+  "test_globs": ["**/src/test/**", "**/*Test.kt", "**/*Test.java"],
   "clean_code": { "max_file_lines": 400, "max_function_lines": 60, "placeholder_markers": ["TODO", "FIXME", "XXX"] }
 }
 ```
 
-- Пустая `command` = гейт пропускается без записи (silent allow) — пока команды
-  не настроены, работа в репозитории не блокируется.
+- Пустая `command` = lint/build пропускаются без записи (silent allow).
+  Исключение — `test.command`: без него `gate_verdict` на завершении пишет
+  `verdict.json` с `result: "fail"`, и стадия delivery (`pr-summary.md`)
+  не откроется. Для рабочего флоу настройте реальную команду тестов.
+- `test.single_command` с `{test_id}` нужен для машинного red-факта Tier 0/1;
+  `test_globs` добавляются к scope такого бага до стадии repro.
+- Без `test.reactor` сохраняется прежнее поведение: Stop запускает полный
+  `test.command`. С reactor изменённые code-пути сопоставляются модулям; любой
+  неизвестный путь безопасно возвращает полный прогон.
 - На Windows используйте `gradlew.bat ...`, на Linux/macOS — `./gradlew ...`.
-- `test.command` исполняет агент `verifier` (сами гейты тесты не гоняют).
+- `verifier` фиксирует evidence в `verification.md`, а `gate_verdict` на Stop
+  независимо выполняет разрешённую dispatcher'ом команду и создаёт машинный
+  вердикт — именно он открывает delivery.
 
 > **Windows и `NoDefaultCurrentDirectoryInExePath`.** По умолчанию Windows
 > устанавливает переменную `NoDefaultCurrentDirectoryInExePath`, из-за которой
@@ -351,7 +469,8 @@ backticks) и Unicode-разделители (NBSP). На защищённые �
 > "build": { "command": "cmd /c .\\gradlew.bat compileKotlin compileTestKotlin", "timeout_seconds": 600 }
 > ```
 
-Полная справка по конфигурации и адаптации — в `README.md`.
+Полная справка по полям reactor-модулей, env/cwd, Maven/Gradle и read-only
+preflight — в [`quality-gates.md`](quality-gates.md).
 
 ---
 

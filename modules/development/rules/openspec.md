@@ -38,13 +38,23 @@ In a change's delta spec, the top-level section is one of:
 `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements`,
 `## RENAMED Requirements`.
 
+For a **NEW capability** (no `openspec/specs/<capability>/spec.md` exists yet),
+use `## ADDED Requirements` — `MODIFIED`/`RENAMED` apply only to a capability
+that already has a current-truth spec. `validate --strict` does not catch this
+mistake; `openspec archive` rejects it ("target spec does not exist; only
+ADDED allowed for new specs").
+
 ## Change artifacts
 
 - `proposal.md` sections: `## Why`, `## What Changes`, `## Capabilities`
   (`### New Capabilities`, `### Modified Capabilities`), `## Impact`.
 - `design.md` sections: `## Context`, `## Goals / Non-Goals`, `## Decisions`,
-  `## Risks / Trade-offs`.
+  `## Risks / Trade-offs`, `## Test approach`.
 - `tasks.md`: numbered task groups (`## 1. Group`) with `- [ ]` checkbox items.
+
+`design.md` is optional: write it when the change carries a decision,
+trade-off, or risk; skip it for a mechanical change — OpenSpec does not
+require it for apply (`applyRequires: ["tasks"]`).
 
 ## Validation
 
@@ -54,7 +64,10 @@ non-zero exit as a blocking failure; fix the structure, do not bypass it.
 
 ## Lifecycle
 
-1. `/opsx:propose "<idea>"` — create the change and all artifacts.
+1. `/opsx:propose "<idea>"` — two phases, one per dev-flow stop: intake phase
+   writes `proposal.md` + spec deltas (before `confirm.py intake`); contract
+   phase writes `tasks.md` (always) and `design.md` (when it carries a
+   decision, per above) (before `confirm.py contract`).
 2. `/opsx:apply` — implement the tasks.
 3. `/opsx:archive` — move the completed change to `changes/archive/` and update
    `openspec/specs/`.

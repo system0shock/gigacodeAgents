@@ -1,0 +1,5 @@
+{
+  "test_id": "<framework test id, e.g. com.acme.WebTest#reproducesBug>",
+  "test_files": ["<repo-relative path to the failing test file>"],
+  "module": "<reactor module name; required only when intake.modules has >1>"
+}
