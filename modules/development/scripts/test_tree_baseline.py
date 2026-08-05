@@ -16,6 +16,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATES_DIR = os.path.join(ROOT, ".gigacode", "hooks", "gates")
 HOOKS_DIR = os.path.join(ROOT, ".gigacode", "hooks")
+sys.path.insert(0, GATES_DIR)
 PASSED = 0
 
 
@@ -202,9 +203,43 @@ def test_symlinked_module_root_paths():
         shutil.rmtree(outer, ignore_errors=True)
 
 
+def test_session_active_slugs():
+    stage = load_gate("_stage")
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            # stale task: dirty artifacts, then baselined (pre-existing)
+            write_file(tmp, "docs/development/stale-task/intake.json",
+                       '{"task_type": "feature"}')
+            write_file(tmp, "openspec/changes/stale-openspec/tasks.md", "- [ ] old\\n")
+            lib.write_tree_baseline("sess-2")
+            # session work: a new slug touched this session
+            write_file(tmp, "docs/development/current-task/intake.json",
+                       '{"task_type": "feature"}')
+            active = stage.session_active_slugs("sess-2")
+            check("session_slugs_current_only", active == {"current-task"}, active)
+            check("global_slugs_still_see_all",
+                  stage.active_slugs() == {"stale-task", "stale-openspec",
+                                           "current-task"},
+                  stage.active_slugs())
+            # no baseline -> fallback to global activity (fail-safe)
+            check("session_slugs_no_baseline_fallback",
+                  stage.session_active_slugs("no-such") == stage.active_slugs())
+            # modifying a stale slug's artifact this session re-activates it
+            write_file(tmp, "docs/development/stale-task/intake.json",
+                       '{"task_type": "feature", "resumed": true}')
+            active = stage.session_active_slugs("sess-2")
+            check("session_slugs_resumed", active == {"current-task", "stale-task"}, active)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
+    test_session_active_slugs()
     test_symlinked_module_root_paths()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
