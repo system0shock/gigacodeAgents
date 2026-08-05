@@ -31,7 +31,7 @@ import _lib
 
 MANIFEST_NAME = "integrity.manifest"
 # Runtime state and caches change every run by design — never part of the baseline.
-_EXCLUDE_DIRS = ("logs", "approvals", "__pycache__")
+_EXCLUDE_DIRS = ("logs", "approvals", "__pycache__", "state")
 # Enforcement is code + config; .jsonl journals and .ok markers are excluded by ext.
 _INCLUDE_EXT = (".py", ".cjs", ".json")
 

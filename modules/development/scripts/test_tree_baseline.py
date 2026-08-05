@@ -236,11 +236,75 @@ def test_session_active_slugs():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_gate_tree_baseline():
+    gate = load_gate("gate_tree_baseline")
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "src/leftover.kt", "class Leftover\n")
+            out = gate.run({"hook_event_name": "SessionStart",
+                            "session_id": "sess-3"})
+            check("gate_allow", out["decision"] == "allow", out)
+            data = lib.load_tree_baseline("sess-3")
+            check("gate_wrote_baseline", data is not None and "src/leftover.kt" in data, data)
+            # non-SessionStart events are a no-op
+            gate.run({"hook_event_name": "Stop", "session_id": "sess-3b"})
+            check("gate_stop_noop", lib.load_tree_baseline("sess-3b") is None)
+            # SessionStart without session_id is a safe no-op
+            gate.run({"hook_event_name": "SessionStart"})
+            check("gate_no_sid_noop", lib.load_tree_baseline("") is None)
+            # Empty/default sessions must not prune machine state either.
+            for index in range(50):
+                write_file(tmp, ".gigacode/state/tree-baseline-extra-%d.json" % index,
+                           "{}")
+            state_dir = os.path.join(tmp, ".gigacode", "state")
+            before = len(os.listdir(state_dir))
+            gate.run({"hook_event_name": "SessionStart"})
+            check("gate_no_sid_no_state_mutation",
+                  len(os.listdir(state_dir)) == before, os.listdir(state_dir))
+            gate.run({"hook_event_name": "SessionStart", "session_id": "default"})
+            check("gate_default_no_state_mutation",
+                  len(os.listdir(state_dir)) == before, os.listdir(state_dir))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_router_config_registers_baseline_first():
+    with open(os.path.join(ROOT, ".gigacode", "hooks", "router.config.json"),
+              encoding="utf-8") as handle:
+        config = json.load(handle)
+    session_start = [r for r in config["routes"] if r.get("event") == "SessionStart"]
+    check("session_start_route_exists", len(session_start) == 1, session_start)
+    gates = session_start[0].get("gates", [])
+    check("baseline_gate_first", gates[:1] == ["gate_tree_baseline"], gates)
+
+
+def test_integrity_excludes_state_dir():
+    gate = load_gate("gate_integrity")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            gig = os.path.join(tmp, ".gigacode")
+            os.makedirs(os.path.join(gig, "state"))
+            write_file(tmp, ".gigacode/state/tree-baseline-x.json", "{}")
+            write_file(tmp, ".gigacode/hooks/gates/dummy.py", "x = 1\n")
+            files = gate.enforcement_files(gig)
+            check("state_not_enforcement",
+                  all(not f.startswith("state/") for f in files), files)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
     test_session_active_slugs()
     test_symlinked_module_root_paths()
+    test_gate_tree_baseline()
+    test_router_config_registers_baseline_first()
+    test_integrity_excludes_state_dir()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 
