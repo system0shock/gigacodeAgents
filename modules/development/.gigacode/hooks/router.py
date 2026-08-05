@@ -8,12 +8,24 @@ decisions (block > ask > allow), journals every decision to
 fixed (no auto-degrade); a genuinely stuck gate is cleared by the human
 disableAllHooks escape hatch, not by outwaiting a budget.
 """
+import contextlib
 import importlib.util
 import json
 import os
 import re
+import secrets
 import sys
+import tempfile
 import time
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None
 
 HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HOOKS_DIR, "router.config.json")
@@ -21,6 +33,25 @@ GATES_DIR = os.path.join(HOOKS_DIR, "gates")
 LOGS_DIR = os.path.normpath(os.path.join(HOOKS_DIR, "..", "logs"))
 JOURNAL_PATH = os.path.join(LOGS_DIR, "decisions.jsonl")
 STATE_PATH = os.path.join(LOGS_DIR, "router-state.json")
+CHECKPOINT_STATE_PATH = os.path.join(LOGS_DIR, "checkpoint-state.json")
+
+if GATES_DIR not in sys.path:
+    sys.path.insert(0, GATES_DIR)
+import _stage
+
+CHECKPOINT_SESSION_LIMIT = 50
+CHECKPOINT_ITEM_LIMIT = 8
+CHECKPOINT_STRING_LIMIT = 500
+# Covers the worst-case UTF-8 expansion of the already bounded 50-session
+# sanitized state while still capping adversarial reads before JSON decoding.
+CHECKPOINT_STATE_MAX_BYTES = 16 * 1024 * 1024
+CHECKPOINT_LOCK_TIMEOUT_SECONDS = 2.0
+CHECKPOINT_LOCK_POLL_SECONDS = 0.01
+CHECKPOINT_FENCE_LEGACY_TOKEN = "legacy-v1"
+CHECKPOINT_FENCE_MAX_BYTES = 64
+CHECKPOINT_FENCE_RE = re.compile(r"^[0-9a-f]{32}$")
+TERMINAL_WARNING_LIMIT = 8
+TERMINAL_DIAGNOSTIC_STRING_LIMIT = 500
 
 ESCAPE_HATCH = (
     'If the hooks themselves are broken, set "disableAllHooks": true in '
@@ -165,6 +196,296 @@ def save_state(state):
         pass
 
 
+def _bounded_text(value, limit=CHECKPOINT_STRING_LIMIT):
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _sanitize_checkpoint(item):
+    if not isinstance(item, dict):
+        return None
+    slug = _bounded_text(item.get("slug"))
+    approval_stage = _bounded_text(item.get("approval_stage"))
+    next_stage = _bounded_text(item.get("next_stage"))
+    command = _bounded_text(item.get("command"))
+    raw_unmet = item.get("unmet")
+    if not (slug.strip() and approval_stage.strip()
+            and next_stage.strip() and command.strip()
+            and isinstance(raw_unmet, list)):
+        return None
+    unmet = [_bounded_text(value) for value in raw_unmet
+             if isinstance(value, str) and value.strip()][
+                 :CHECKPOINT_ITEM_LIMIT]
+    if not unmet:
+        return None
+    return {"slug": slug, "approval_stage": approval_stage,
+            "next_stage": next_stage, "unmet": unmet,
+            "command": command}
+
+
+def _sanitize_checkpoint_state(state):
+    sessions = state.get("sessions") if isinstance(state, dict) else None
+    if not isinstance(sessions, dict):
+        return {"version": 1, "sessions": {}}
+    clean = {}
+    for session_id, value in list(sessions.items())[-CHECKPOINT_SESSION_LIMIT:]:
+        if not (isinstance(session_id, str) and isinstance(value, dict)
+                and value.get("status") == "yielded"):
+            continue
+        checkpoints = [_sanitize_checkpoint(item)
+                       for item in (value.get("checkpoints") or [])
+                       if isinstance(item, dict)]
+        checkpoints = [item for item in checkpoints
+                       if item is not None][:CHECKPOINT_ITEM_LIMIT]
+        if not checkpoints:
+            continue
+        clean[session_id[:150]] = {
+            "status": "yielded",
+            "created_at": _bounded_text(value.get("created_at")),
+            "checkpoints": checkpoints,
+        }
+    return {"version": 1, "sessions": clean}
+
+
+def _checkpoint_fence_path():
+    stem, extension = os.path.splitext(CHECKPOINT_STATE_PATH)
+    return stem + ".fence" if extension.lower() == ".json" else (
+        CHECKPOINT_STATE_PATH + ".fence")
+
+
+def _valid_checkpoint_fence(token):
+    return (token == CHECKPOINT_FENCE_LEGACY_TOKEN
+            or (isinstance(token, str)
+                and CHECKPOINT_FENCE_RE.fullmatch(token) is not None))
+
+
+def _read_checkpoint_fence():
+    """Read the global fence; no sidecar deterministically means legacy-v1."""
+    try:
+        with open(_checkpoint_fence_path(), "rb") as handle:
+            encoded = handle.read(CHECKPOINT_FENCE_MAX_BYTES + 1)
+        if len(encoded) > CHECKPOINT_FENCE_MAX_BYTES:
+            raise ValueError("checkpoint fence exceeds byte limit")
+        token = encoded.decode("ascii").strip()
+        if not _valid_checkpoint_fence(token):
+            raise ValueError("invalid checkpoint fence token")
+        return token
+    except FileNotFoundError:
+        return CHECKPOINT_FENCE_LEGACY_TOKEN
+    except (OSError, UnicodeError, ValueError) as exc:
+        journal({"kind": "checkpoint_fence_invalid", "error": str(exc)[:500]})
+        return None
+
+
+def _write_checkpoint_fence(token):
+    """Atomically persist a validated global fence token."""
+    if not _valid_checkpoint_fence(token):
+        return "invalid checkpoint fence token"
+    temp_path = ""
+    try:
+        fence_path = _checkpoint_fence_path()
+        state_dir = os.path.dirname(fence_path)
+        os.makedirs(state_dir, exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            prefix="checkpoint-fence-", suffix=".tmp", dir=state_dir)
+        with os.fdopen(fd, "w", encoding="ascii", newline="") as handle:
+            handle.write(token)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, fence_path)
+        return ""
+    except OSError as exc:
+        try:
+            if temp_path:
+                os.remove(temp_path)
+        except OSError:
+            pass
+        return str(exc)[:CHECKPOINT_STRING_LIMIT]
+
+
+def _advance_checkpoint_fence():
+    token = secrets.token_hex(16)
+    error = _write_checkpoint_fence(token)
+    return (None, error) if error else (token, "")
+
+
+def load_checkpoint_state():
+    empty = {"version": 1, "sessions": {}}
+    try:
+        with open(CHECKPOINT_STATE_PATH, "rb") as handle:
+            encoded = handle.read(CHECKPOINT_STATE_MAX_BYTES + 1)
+        if len(encoded) > CHECKPOINT_STATE_MAX_BYTES:
+            raise ValueError(
+                "checkpoint state exceeds %d bytes"
+                % CHECKPOINT_STATE_MAX_BYTES)
+        raw = json.loads(encoded.decode("utf-8"))
+        if not isinstance(raw, dict) or raw.get("version") != 1:
+            raise ValueError("expected version=1 object")
+        current_fence = _read_checkpoint_fence()
+        if current_fence is None:
+            return empty
+        embedded_fence = raw.get(
+            "fence", CHECKPOINT_FENCE_LEGACY_TOKEN)
+        if embedded_fence != current_fence:
+            journal({"kind": "checkpoint_state_fenced"})
+            return empty
+        return _sanitize_checkpoint_state(raw)
+    except FileNotFoundError:
+        return empty
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError) as exc:
+        journal({"kind": "checkpoint_state_invalid", "error": str(exc)[:500]})
+        return empty
+
+
+def save_checkpoint_state(state):
+    temp_path = ""
+    try:
+        state_dir = os.path.dirname(CHECKPOINT_STATE_PATH)
+        os.makedirs(state_dir, exist_ok=True)
+        fence_token = (state.get("_checkpoint_fence")
+                       if isinstance(state, dict) else None)
+        current_fence = _read_checkpoint_fence()
+        if fence_token is None:
+            fence_token = current_fence
+        elif fence_token != current_fence:
+            return "checkpoint fence changed before state publish"
+        if not _valid_checkpoint_fence(fence_token):
+            return "checkpoint fence unavailable"
+        payload = _sanitize_checkpoint_state(state)
+        payload["fence"] = fence_token
+        fd, temp_path = tempfile.mkstemp(
+            prefix="checkpoint-state-", suffix=".tmp", dir=state_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.replace(temp_path, CHECKPOINT_STATE_PATH)
+        return ""
+    except OSError as exc:
+        try:
+            if temp_path:
+                os.remove(temp_path)
+        except OSError:
+            pass
+        return str(exc)[:CHECKPOINT_STRING_LIMIT]
+
+
+def _checkpoint_session(event):
+    return str(event.get("session_id", "default"))[:150]
+
+
+def _checkpoint_lock_path():
+    return CHECKPOINT_STATE_PATH + ".lock"
+
+
+@contextlib.contextmanager
+def _checkpoint_transaction_lock():
+    """Bounded cross-process lock for checkpoint state transactions."""
+    state_dir = os.path.dirname(CHECKPOINT_STATE_PATH)
+    os.makedirs(state_dir, exist_ok=True)
+    handle = open(_checkpoint_lock_path(), "a+b")
+    acquired = False
+    try:
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        deadline = time.monotonic() + CHECKPOINT_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    if msvcrt is None:
+                        raise OSError("msvcrt locking unavailable")
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    if fcntl is None:
+                        raise OSError("fcntl locking unavailable")
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "checkpoint state lock timed out") from exc
+                time.sleep(CHECKPOINT_LOCK_POLL_SECONDS)
+        yield
+    finally:
+        if acquired:
+            try:
+                handle.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
+
+
+def has_checkpoint_latch(event):
+    state = load_checkpoint_state()
+    return _checkpoint_session(event) in state["sessions"]
+
+
+def arm_checkpoint(event, checkpoints):
+    try:
+        with _checkpoint_transaction_lock():
+            fence_token = _read_checkpoint_fence()
+            if fence_token is None:
+                return "checkpoint fence unavailable"
+            state = load_checkpoint_state()
+            state["sessions"][_checkpoint_session(event)] = {
+                "status": "yielded",
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "checkpoints": checkpoints,
+            }
+            state["_checkpoint_fence"] = fence_token
+            return save_checkpoint_state(state)
+    except OSError as exc:
+        return str(exc)[:CHECKPOINT_STRING_LIMIT]
+
+
+def release_checkpoint(event):
+    """Release one latch, or globally fence stale writers after lock timeout.
+
+    If the fence itself cannot be persisted, concurrency safety takes priority:
+    leave state untouched and return a bounded warning instead of attempting an
+    unlocked fail-open delete that could erase or resurrect a newer latch.
+    """
+    try:
+        with _checkpoint_transaction_lock():
+            fence_token = _read_checkpoint_fence()
+            state = load_checkpoint_state()
+            prior = state["sessions"].pop(_checkpoint_session(event), None)
+            if prior is None:
+                return None, ""
+            if fence_token is None:
+                error = "checkpoint fence unavailable"
+                journal({"kind": "checkpoint_release_failed", "error": error})
+                return prior, error
+            state["_checkpoint_fence"] = fence_token
+            error = save_checkpoint_state(state)
+            if not error:
+                return prior, ""
+            try:
+                os.remove(CHECKPOINT_STATE_PATH)
+            except OSError:
+                pass
+            journal({"kind": "checkpoint_release_failed", "error": error})
+            return prior, error
+    except OSError as exc:
+        error = str(exc)[:CHECKPOINT_STRING_LIMIT]
+        _, fence_error = _advance_checkpoint_fence()
+        if fence_error:
+            error = (error + "; fence advance failed: " + fence_error)[
+                :CHECKPOINT_STRING_LIMIT]
+        # Never touch checkpoint-state.json without the transaction lock.
+        # A successful sidecar advance logically invalidates every old-token
+        # snapshot; leaving the physical file in place also prevents this
+        # timed-out releaser from deleting a newer, valid-token arm.
+        journal({"kind": "checkpoint_release_failed", "error": error,
+                 "fence_advanced": not bool(fence_error)})
+        return None, error
+
+
 def run_gate(name, event, safety_critical):
     try:
         path = os.path.join(GATES_DIR, name + ".py")
@@ -177,7 +498,8 @@ def run_gate(name, event, safety_critical):
         return result, ""
     except Exception as exc:  # crash isolation: a broken gate must not kill routing
         if safety_critical:
-            return {"decision": "block", "reason": f"Safety gate '{name}' failed: {exc}. {ESCAPE_HATCH}"}, str(exc)
+            return {"decision": "block", "fatal": True,
+                    "reason": f"Safety gate '{name}' failed: {exc}. {ESCAPE_HATCH}"}, str(exc)
         return {"decision": "allow"}, str(exc)
 
 
@@ -197,6 +519,108 @@ def aggregate(results):
     if contexts:
         final["additionalContext"] = "\n".join(contexts)
     return final
+
+
+def checkpoint_enabled(config):
+    value = config.get("checkpoint_yield")
+    return isinstance(value, dict) and value.get("enabled") is True
+
+
+def _valid_checkpoint(item):
+    if (not isinstance(item, dict)
+            or set(item) != {
+                "slug", "approval_stage", "next_stage", "unmet", "command"}
+            or _sanitize_checkpoint(item) != item):
+        return False
+    try:
+        _stage.validate_slug(item["slug"])
+        _stage.validate_stage(item["approval_stage"])
+        _stage.validate_stage(item["next_stage"])
+        return item["command"] == _stage.confirm_command(
+            item["approval_stage"], item["slug"])
+    except ValueError:
+        return False
+
+
+def resolve_terminal(event_name, final, records, config, event):
+    if not checkpoint_enabled(config):
+        return final
+    terminal_results = [r["result"] for r in records
+                        if r["result"].get("terminal_yield") is True]
+    fatal_records = [r for r in records
+                     if r["result"].get("fatal") is True]
+    if terminal_results and event_name != "Stop":
+        return {"decision": "block", "fatal": True,
+                "reason": "terminal_yield is legal only on Stop"}
+    if fatal_records:
+        return final
+    if not terminal_results:
+        return final
+
+    checkpoints = []
+    for result in terminal_results:
+        if (result.get("decision") != "allow"
+                or result.get("flow_status") != "waiting_for_human"):
+            return {"decision": "block", "fatal": True,
+                    "reason": "invalid terminal decision or flow_status"}
+        batch = result.get("checkpoints")
+        if (not isinstance(batch, list)
+                or not 1 <= len(batch) <= CHECKPOINT_ITEM_LIMIT
+                or not all(
+                    _valid_checkpoint(item) for item in batch)):
+            return {"decision": "block", "fatal": True,
+                    "reason": "invalid terminal checkpoint payload"}
+        checkpoints.extend(batch)
+        if len(checkpoints) > CHECKPOINT_ITEM_LIMIT:
+            return {"decision": "block", "fatal": True,
+                    "reason": "invalid terminal checkpoint payload"}
+
+    seen = set()
+    diagnostics = []
+    warning_count = 0
+    for record in records:
+        result = record["result"]
+        decision = result.get("decision")
+        reason = result.get("reason", "")
+        if decision == "allow":
+            if (not isinstance(reason, str) or not reason.strip()
+                    or warning_count >= TERMINAL_WARNING_LIMIT):
+                continue
+            gate = _bounded_text(
+                record.get("gate"), TERMINAL_DIAGNOSTIC_STRING_LIMIT)
+            reason = _bounded_text(
+                reason, TERMINAL_DIAGNOSTIC_STRING_LIMIT)
+            if not reason.strip():
+                continue
+            key = (gate, decision, reason)
+        else:
+            key = (record["gate"], decision, reason)
+        if key in seen:
+            continue
+        seen.add(key)
+        if decision == "allow":
+            warning_count += 1
+        diagnostics.append({"gate": key[0], "decision": key[1], "reason": key[2]})
+
+    checkpoints.sort(key=lambda item: (item["slug"], item["approval_stage"],
+                                       item["next_stage"]))
+    resolved = {"decision": "allow", "terminal_yield": True,
+                "flow_status": "waiting_for_human",
+                "checkpoints": checkpoints,
+                "systemMessage": "WAITING FOR HUMAN: " + "; ".join(
+                    item["command"] for item in checkpoints)}
+    if diagnostics:
+        resolved["diagnostics"] = diagnostics
+    latch_error = arm_checkpoint(event, checkpoints)
+    if latch_error:
+        resolved.setdefault("diagnostics", []).append({
+            "gate": "checkpoint_state", "decision": "allow",
+            "reason": "checkpoint latch persistence failed: " + latch_error})
+        journal({"kind": "checkpoint_latch_write_failed", "error": latch_error})
+    journal({"kind": "checkpoint_yield", "session": str(
+        event.get("session_id", "default")), "checkpoints": checkpoints,
+        "diagnostics": diagnostics})
+    return resolved
 
 
 def apply_stop_budget(event_name, final, config, event):
@@ -248,9 +672,8 @@ def event_arg(argv):
     return ""
 
 
-def decide(event, event_name, tool_name, config):
-    """Core routing logic. Returns the final decision dict."""
-    results = []
+def matching_routes(config, event_name, tool_name, event):
+    matched = []
     for route in config.get("routes", []):
         if route.get("event") != event_name:
             continue
@@ -259,10 +682,6 @@ def decide(event, event_name, tool_name, config):
             continue
         agent_pattern = route.get("agent_pattern")
         if agent_pattern:
-            # Missing/non-string agent field resolves to "" which won't match a
-            # non-empty pattern, so the route is SKIPPED. agent_pattern scopes a
-            # gate to named agents; routes that must fire for all agents
-            # (including unknown ones) must omit it rather than use ".*".
             agent = ""
             for key in ("agent_type", "subagent_type", "agent_name"):
                 value = event.get(key)
@@ -271,8 +690,55 @@ def decide(event, event_name, tool_name, config):
                     break
             if not re.search(agent_pattern, agent):
                 continue
+        matched.append(route)
+    return matched
+
+
+def is_mutating_event(config, event_name, tool_name, event):
+    return any(route.get("effect") == "mutating"
+               for route in matching_routes(
+                   config, event_name, tool_name, event))
+
+
+def decide(event, event_name, tool_name, config):
+    """Core routing logic. Returns the final decision dict."""
+    results = []
+    records = []
+    if checkpoint_enabled(config) and event_name == "UserPromptSubmit":
+        prior, release_error = release_checkpoint(event)
+        if prior:
+            commands = [item.get("command", "")
+                        for item in prior.get("checkpoints", [])
+                        if item.get("command")]
+            results.append({"decision": "allow", "additionalContext":
+                "Previous turn yielded at a human checkpoint; approval is "
+                "re-evaluated from durable markers. "
+                + "; ".join(commands)[:800]})
+        if release_error:
+            results.append({"decision": "allow", "additionalContext": (
+                "Checkpoint release warning: "
+                + _bounded_text(release_error, CHECKPOINT_STRING_LIMIT)
+                + ". Approval markers were not changed.")[:800]})
+            journal({"kind": "checkpoint_release_failed",
+                     "error": release_error})
+
+    if (checkpoint_enabled(config) and event_name == "PreToolUse"
+            and has_checkpoint_latch(event)
+            and is_mutating_event(config, event_name, tool_name, event)):
+        final = {"decision": "block", "flow_status": "waiting_for_human",
+                 "reason": "Human checkpoint is quiescent; wait for a new human prompt."}
+        journal({"kind": "checkpoint_mutation_block", "tool": tool_name})
+        return final
+
+    for route in matching_routes(config, event_name, tool_name, event):
         for gate_name in route.get("gates", []):
+            if (gate_name == "gate_checkpoint_yield"
+                    and not checkpoint_enabled(config)):
+                continue
             result, error = run_gate(gate_name, event, route.get("safety_critical", False))
+            records.append({"gate": gate_name, "result": result, "error": error,
+                            "safety_critical": bool(
+                                route.get("safety_critical", False))})
             journal({"kind": "gate", "event": event_name, "tool": tool_name,
                      "gate": gate_name, "decision": result["decision"],
                      "reason": result.get("reason", ""), "error": error})
@@ -288,6 +754,7 @@ def decide(event, event_name, tool_name, config):
                 save_state(state)
             results.append(result)
     final = aggregate(results)
+    final = resolve_terminal(event_name, final, records, config, event)
     final = apply_stop_budget(event_name, final, config, event)
     journal({"kind": "final", "event": event_name, "tool": tool_name,
              "decision": final["decision"]})

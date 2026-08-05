@@ -111,7 +111,7 @@ def run(event):
                           "Generate via `python .gigacode/hooks/integrity.py generate`."}
     problems = diff(gig, manifest_path)
     if problems:
-        return {"decision": "block",
+        return {"decision": "block", "fatal": True,
                 "reason": "Control-plane integrity violation — enforcement files changed "
                           "outside the out-of-band workflow: " + "; ".join(problems[:8])
                           + (" (+more)" if len(problems) > 8 else "")

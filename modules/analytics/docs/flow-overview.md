@@ -394,3 +394,6 @@ git-команда) и сравните, что записалось в `.gigaco
   шаблоны результата.
 - [`enforcement-limitations.md`](enforcement-limitations.md) — модель защиты и
   честный список остаточных рисков (что гейты НЕ ловят и чем это закрывается).
+## Serena: явное включение и восстановление
+
+Serena выключена по умолчанию и не стартует сама. Используйте `python scripts/configure_serena.py status`, `python scripts/configure_serena.py enable` или `python scripts/configure_serena.py disable`; после смены профиля перезапустите Qwen/GigaCode. Базовый поиск — `rg` или `git grep`. Состояние `inconsistent` не перезаписывает пользовательскую конфигурацию. Приёмка: [`serena-qwen-acceptance.md`](serena-qwen-acceptance.md).

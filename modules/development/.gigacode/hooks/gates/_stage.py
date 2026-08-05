@@ -19,6 +19,33 @@ import _lib
 
 DEV_SLUG_RE = re.compile(r"(?:^|/)docs/development/([^/]+)/", re.IGNORECASE)
 OSX_SLUG_RE = re.compile(r"(?:^|/)openspec/changes/([^/]+)/", re.IGNORECASE)
+CHECKPOINT_IDENTITY_LIMIT = 150
+CONFIRM_COMMAND_PREFIX = "python .gigacode/hooks/confirm.py"
+
+
+def validate_slug(slug):
+    """Return a safe approval path/shell component or raise ValueError."""
+    if (not isinstance(slug, str)
+            or len(slug) > CHECKPOINT_IDENTITY_LIMIT
+            or not slug.replace("-", "").replace("_", "").isalnum()):
+        raise ValueError("invalid slug")
+    return slug
+
+
+def validate_stage(stage):
+    """Return a stage accepted by confirm.py without shell metacharacters."""
+    if (not isinstance(stage, str)
+            or len(stage) > CHECKPOINT_IDENTITY_LIMIT
+            or (not stage.isidentifier()
+                and not stage.replace("-", "").isalnum())):
+        raise ValueError("invalid stage name")
+    return stage
+
+
+def confirm_command(stage, slug):
+    """Return the only command accepted in checkpoint terminal metadata."""
+    return "%s %s %s" % (
+        CONFIRM_COMMAND_PREFIX, validate_stage(stage), validate_slug(slug))
 
 
 def stages_path():
@@ -494,6 +521,77 @@ def predicate_holds(pred, slug, cfg):
                 return False, "red_fact:stale"
         return True, "red_fact"
     raise ValueError("unknown predicate type: " + repr(ptype))
+
+
+def bug_collapse_scope(slug):
+    ttype, tier = flow_profile(slug)
+    if ttype != "bug" or tier is None or tier > 1:
+        return None
+    with open(artifact_path("docs/development/<slug>/intake.json", slug),
+              "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    globs = [g for g in data.get("scope_globs") or [] if isinstance(g, str) and g.strip()]
+    modules = [m for m in data.get("modules") or [] if isinstance(m, str) and m.strip()]
+    if not globs or not modules:
+        raise ValueError("bug Tier %d: заполни scope_globs и modules в intake.json "
+                         "— intake-стоп замораживает scope (contract.json "
+                         "генерируется из них)" % tier)
+    test_globs = [g for g in _lib.load_quality_gates().get("test_globs") or []
+                  if isinstance(g, str) and g.strip()]
+    if not test_globs and data.get("exception") not in BUG_ENUMS["exception"]:
+        raise ValueError(
+            "bug Tier %d: test_globs не настроен в .gigacode/quality-gates.json "
+            "— без него обязательный падающий регрессионный тест (repro-стадия) "
+            "нельзя записать внутри scope контракта, и флоу зайдёт в тупик. "
+            "Настрой test_globs или согласуй exception-код в intake.json" % tier)
+    merged = list(globs)
+    for glob in test_globs:
+        if glob not in merged:
+            merged.append(glob)
+    return tier, merged, modules
+
+
+def approval_readiness(stage, slug, doc=None):
+    validate_stage(stage)
+    validate_slug(slug)
+    doc = load_doc() if doc is None else doc
+    cfg, unmet = cfg_from_doc(doc), []
+
+    def add(label):
+        if label not in unmet:
+            unmet.append(label)
+
+    for target in sorted(doc.get("stages", []), key=lambda s: s.get("order", 0)):
+        if not stage_applies(target, slug):
+            continue
+        predicates = stage_entry_requires(target, slug)
+        if not any(p.get("type") == "approval" and p.get("stage") == stage
+                   for p in predicates):
+            continue
+        for pred in predicates:
+            if pred.get("type") != "approval":
+                ok, label = predicate_holds(pred, slug, cfg)
+                if not ok:
+                    add(label)
+    if stage == "contract":
+        ok, label = predicate_holds({"type": "contract_complete"}, slug, cfg)
+        if not ok:
+            add(label)
+        ttype, tier = flow_profile(slug)
+        if ttype == "feature" or (ttype == "bug" and tier == 2):
+            tasks = artifact_path("openspec/changes/<slug>/tasks.md", slug)
+            if not os.path.isfile(tasks):
+                add("openspec/changes/%s/tasks.md is missing" % slug)
+    for rel in approval_required(stage, slug):
+        absolute = os.path.join(_lib.root(), *rel.split("/"))
+        if not os.path.isfile(absolute) or _lib.file_sha256(absolute) is None:
+            add("required approval artifact is missing or unreadable: " + rel)
+    if stage == "intake":
+        try:
+            bug_collapse_scope(slug)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            add(str(exc))
+    return {"ready": not unmet, "unmet": unmet}
 
 
 def stage_status(slug, doc):

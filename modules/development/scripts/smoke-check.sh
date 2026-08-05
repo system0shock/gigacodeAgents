@@ -215,11 +215,18 @@ else
   echo "SKIP: openspec CLI not installed; spec validation not run" >&2
 fi
 
-if command -v serena >/dev/null 2>&1; then
-  echo "serena CLI available"
-else
-  echo "NOTE: serena CLI not installed; Serena MCP will not start. Install with: uv tool install -p 3.13 serena-agent" >&2
+if ! serena_status="$("$python_cmd" scripts/configure_serena.py status)"; then
+  echo "Serena profile check failed; no settings were changed:" >&2
+  printf '%s\n' "$serena_status" >&2
+  exit 1
 fi
+case "$serena_status" in
+  disabled) echo "Serena profile disabled; rg / git grep is active" ;;
+  enabled) echo "Serena profile enabled" ;;
+  *) echo "Unexpected Serena profile status: $serena_status" >&2; exit 1 ;;
+esac
+
+"$python_cmd" scripts/test_serena_profile.py --allow-enabled-profile
 
 launcher="$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse)"
 printf '%s' "$launcher" | grep -q '"permissionDecision": "deny"'

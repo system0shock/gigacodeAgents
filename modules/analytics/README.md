@@ -125,10 +125,7 @@ serena project create   # создаёт .serena/project.yml
 `.serena/project.yml` — без него Serena 1.5.3+ не определяет язык проекта.
 На Qwen/GigaCode MCP-сервер может стартовать вне корня проекта; если Serena
 сообщает неверный рут, укажите явный путь: `--project <путь>` вместо
-`--project-from-cwd`. Serena объявлена в `settings.json`
-(`mcpServers.serena`); напоминания подключены асинхронными hooks. **Фолбэк:**
-если `serena` недоступен, агенты переключаются на `rg`, а smoke-проверки
-проходят без него.
+`--project-from-cwd`. Serena выключена по умолчанию и не стартует сама при запуске Qwen/GigaCode. Управляйте профилем командами `python scripts/configure_serena.py status`, `python scripts/configure_serena.py enable`, `python scripts/configure_serena.py disable`; после `enable` или `disable` перезапустите Qwen/GigaCode. Базовый поиск без Serena — `rg` или `git grep`. При `inconsistent` пользовательская конфигурация сохраняется. Приёмочный сценарий: [`docs/serena-qwen-acceptance.md`](docs/serena-qwen-acceptance.md).
 
 ## Карта модулей (Graphify)
 

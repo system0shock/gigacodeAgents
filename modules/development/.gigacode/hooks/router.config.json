@@ -2,6 +2,7 @@
   "version": 1,
   "stop_block_budget": 2,
   "journal_max_bytes": 5242880,
+  "checkpoint_yield": {"enabled": true},
   "feature_patterns": [
     "(?:^|/)docs/development/([^/]+)/",
     "(?:^|/)openspec/changes/([^/]+)/"
@@ -23,40 +24,47 @@
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Bash|Shell)$",
+      "effect": "mutating",
       "gates": ["git_guard"],
       "safety_critical": true
     },
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+      "effect": "mutating",
       "gates": ["git_guard"],
       "safety_critical": true
     },
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+      "effect": "mutating",
       "gates": ["gate_stage_order"],
       "safety_critical": true
     },
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+      "effect": "mutating",
       "gates": ["gate_spec_structure"]
     },
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+      "effect": "mutating",
       "gates": ["gate_existing_code"]
     },
     {
       "event": "PreToolUse",
       "tool_pattern": "^(Write|WriteFile|Edit|MultiEdit|NotebookEdit)$",
+      "effect": "mutating",
       "gates": ["gate_scope_guard"]
     },
     {
       "event": "PreToolUse",
       "_comment": "Fail-closed catch-all: any tool id that LOOKS like a file mutator (incl. unmapped MCP/Serena editors not in TOOL_NAME_MAP) still hits the path-protecting write gates, so a write to .gigacode / out-of-scope / machine-owned files cannot slip past via an unknown tool name. re.search + idempotent gate decisions make the overlap with the canonical write routes harmless; read-only tool names (read/find/get/list/search/overview) do not match.",
       "tool_pattern": "(?i)(?:write|edit|insert|create|replace|delete|append|prepend|rename|truncate|patch|mkfile|new_file|put_file|move_file|save)",
+      "effect": "mutating",
       "gates": ["git_guard", "gate_stage_order", "gate_scope_guard"],
       "safety_critical": true
     },
@@ -67,7 +75,12 @@
     },
     {
       "event": "Stop",
-      "gates": ["validate_development_output", "gate_spec_structure", "gate_build", "gate_repro", "gate_verdict", "gate_stage_order", "gate_integrity"]
+      "gates": ["gate_integrity", "gate_checkpoint_yield"],
+      "safety_critical": true
+    },
+    {
+      "event": "Stop",
+      "gates": ["validate_development_output", "gate_spec_structure", "gate_build", "gate_repro", "gate_verdict", "gate_stage_order"]
     }
   ]
 }

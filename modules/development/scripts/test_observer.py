@@ -86,6 +86,8 @@ def make_root(intake=None, verdict=None, contract=None, openspec=None,
     """Temp root. openspec: dict of relpath-under-openspec/changes/<slug> -> text.
     approvals: list of stage names (writes .gigacode/approvals/<slug>/<stage>.ok)."""
     tmp = tempfile.mkdtemp(prefix="observer-test-")
+    with open(os.path.join(ROOT, ".gigacode", "stages.json"), encoding="utf-8") as h:
+        _write(tmp, ".gigacode/stages.json", json.load(h))
     if intake is not None:
         _write(tmp, "docs/development/card/intake.json", intake)
     if verdict is not None:
@@ -657,7 +659,7 @@ def test_confirm_enabled_pin():
     # Task 2: a FEATURE intake requires proposal.md too (intake now owns it).
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
                             "acceptance": [], "constraints": [], "understanding": "u"},
-                    openspec={"proposal.md": "# Proposal\n"})
+                    openspec={"proposal.md": "# Proposal\n\n## Why\nNeed approval.\n\n## What Changes\nRecord it.\n"})
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:
@@ -825,7 +827,7 @@ def test_confirm_origin():
     # Task 2: a FEATURE intake requires proposal.md too (intake now owns it).
     tmp = make_root(intake={"task_type": "feature", "scope_intent": "x",
                             "acceptance": [], "constraints": [], "understanding": "u"},
-                    openspec={"proposal.md": "# Proposal\n"})
+                    openspec={"proposal.md": "# Proposal\n\n## Why\nNeed approval.\n\n## What Changes\nRecord it.\n"})
     orig = os.environ.get("GIGACODE_ROOT")
     httpd = None
     try:

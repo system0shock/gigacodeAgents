@@ -74,28 +74,6 @@
             "command": "node .gigacode/hooks/run-hook.cjs --event PreToolUse"
           }
         ]
-      },
-      {
-        "matcher": "",
-        "async": true,
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks remind --client=claude-code",
-            "timeout": 5000
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__serena__*",
-        "async": true,
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks auto-approve --client=claude-code",
-            "timeout": 5000
-          }
-        ]
       }
     ],
     "PostToolUse": [
@@ -130,17 +108,6 @@
             "command": "node .gigacode/hooks/run-hook.cjs --event SessionStart"
           }
         ]
-      },
-      {
-        "matcher": "",
-        "async": true,
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks activate --client=claude-code",
-            "timeout": 10000
-          }
-        ]
       }
     ],
     "SubagentStart": [
@@ -153,26 +120,9 @@
           }
         ]
       }
-    ],
-    "SessionEnd": [
-      {
-        "matcher": "",
-        "async": true,
-        "hooks": [
-          {
-            "type": "command",
-            "command": "serena-hooks cleanup --client=claude-code",
-            "timeout": 5000
-          }
-        ]
-      }
     ]
   },
   "mcpServers": {
-    "serena": {
-      "command": "serena",
-      "args": ["start-mcp-server", "--context", "ide", "--project-from-cwd"]
-    },
     "context7": {
       "command": "npx",
       "args": ["-y", "@upstash/context7-mcp"]
