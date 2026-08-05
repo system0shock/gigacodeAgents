@@ -35,6 +35,17 @@ import _stage
 VERDICT_TIMEOUT_CEILING = 620  # below the 630s Stop hook timeout (as gate_build)
 
 
+def _development_slug(path):
+    """Return a task slug for a docs/development path. Directories beginning
+    with '_' are reserved storage and must never receive machine verdicts."""
+    norm = path.replace("\\", "/")
+    prefix = "docs/development/"
+    if not norm.startswith(prefix):
+        return ""
+    slug = norm[len(prefix):].split("/", 1)[0]
+    return "" if slug.startswith("_") else slug
+
+
 def _active_slugs(session_id=""):
     """Task slugs with an uncommitted change under docs/development/<slug>/ —
     session-scoped (dirty-tree deadlock fix): pre-existing dirt is foreign,
@@ -42,12 +53,10 @@ def _active_slugs(session_id=""):
     slugs, seen = [], set()
     base = os.path.join(_lib.root(), "docs", "development")
     for p in _lib.session_filter(_lib.git_changed_paths(), session_id):
-        norm = p.replace("\\", "/")
-        if norm.startswith("docs/development/"):
-            slug = norm[len("docs/development/"):].split("/", 1)[0]
-            if slug and slug not in seen and os.path.isdir(os.path.join(base, slug)):
-                seen.add(slug)
-                slugs.append(slug)
+        slug = _development_slug(p)
+        if slug and slug not in seen and os.path.isdir(os.path.join(base, slug)):
+            seen.add(slug)
+            slugs.append(slug)
     return slugs
 
 

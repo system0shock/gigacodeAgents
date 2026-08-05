@@ -215,14 +215,19 @@ def test_session_active_slugs():
                        '{"task_type": "feature"}')
             write_file(tmp, "openspec/changes/stale-openspec/tasks.md", "- [ ] old\\n")
             lib.write_tree_baseline("sess-2")
-            # session work: a new slug touched this session
+            # Session work: a reserved docs parking directory is not a task,
+            # while an underscore-prefixed OpenSpec slug keeps normal behavior.
+            write_file(tmp, "docs/development/_paused/intake.json",
+                       '{"task_type": "feature"}')
+            write_file(tmp, "openspec/changes/_kept/tasks.md", "- [ ] new\\n")
             write_file(tmp, "docs/development/current-task/intake.json",
                        '{"task_type": "feature"}')
             active = stage.session_active_slugs("sess-2")
-            check("session_slugs_current_only", active == {"current-task"}, active)
+            check("session_slugs_reserved_docs_excluded",
+                  active == {"current-task", "_kept"}, active)
             check("global_slugs_still_see_all",
                   stage.active_slugs() == {"stale-task", "stale-openspec",
-                                           "current-task"},
+                                           "current-task", "_kept"},
                   stage.active_slugs())
             # no baseline -> fallback to global activity (fail-safe)
             check("session_slugs_no_baseline_fallback",
@@ -231,7 +236,8 @@ def test_session_active_slugs():
             write_file(tmp, "docs/development/stale-task/intake.json",
                        '{"task_type": "feature", "resumed": true}')
             active = stage.session_active_slugs("sess-2")
-            check("session_slugs_resumed", active == {"current-task", "stale-task"}, active)
+            check("session_slugs_resumed",
+                  active == {"current-task", "stale-task", "_kept"}, active)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -648,6 +654,31 @@ def test_build_verdict_repro_session_scoped():
                       tmp, "docs", "development", "stale-bug", "repro.json")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # Reserved docs/development directories are storage, never producer
+    # targets, even when this session writes Tier 0/1-looking artifacts there.
+    gv = load_gate("gate_verdict")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            lib.write_tree_baseline("sess-parked-producers")
+            write_file(tmp, "docs/development/_paused/intake.json", json.dumps(
+                {"task_type": "bug", "behavior_change": False,
+                 "expected_basis": "obvious-defect", "expected_ref": "r",
+                 "root_cause_status": "identified", "repro_status": "reproduced"}))
+            write_file(tmp, "docs/development/_paused/repro-request.json",
+                       json.dumps({"test_id": "T", "test_files": ["t.py"]}))
+            event = {"hook_event_name": "Stop",
+                     "session_id": "sess-parked-producers"}
+            gr.run(event)
+            gv.run(event)
+            facts = [os.path.exists(os.path.join(
+                         tmp, "docs", "development", "_paused", name))
+                     for name in ("repro.json", "verdict.json")]
+            check("reserved_parking_no_machine_facts",
+                  facts == [False, False], facts)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_context_inject_session_steer():
@@ -665,12 +696,18 @@ def test_context_inject_session_steer():
             write_file(tmp, "docs/development/stale-task/intake.json",
                        '{"task_type": "feature"}')
             lib.write_tree_baseline("sess-steer")
-            # this session starts its own task
+            # This session touches reserved parking plus its own task. Parking
+            # must not turn a single-task steer into a multi-feature warning.
+            write_file(tmp, "docs/development/_paused/intake.json",
+                       '{"task_type": "feature"}')
             write_file(tmp, "docs/development/current/intake.json",
                        '{"task_type": "feature"}')
             steer = gate.stage_steer({"session_id": "sess-steer"})
             check("steer_session_scoped",
                   "current" in steer and "stale-task" not in steer, steer)
+            check("steer_reserved_parking_ignored",
+                  "_paused" not in steer
+                  and "несколько активных фич" not in steer, steer)
             check("steer_no_worktree_advice", "worktree" not in steer, steer)
             # session touching two slugs -> the multi-feature warning (no worktree)
             write_file(tmp, "docs/development/second/intake.json",

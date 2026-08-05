@@ -249,6 +249,19 @@ def in_flow_tree(path):
     return bool(DEV_SLUG_RE.search(path) or OSX_SLUG_RE.search(path))
 
 
+def _active_slug(rx, path):
+    """Map one flow-path regex to its task slug. Underscore-prefixed
+    docs/development directories are reserved storage (for example _paused),
+    not tasks. OpenSpec names keep their existing behavior."""
+    match = rx.search(path)
+    if not match:
+        return ""
+    slug = match.group(1)
+    if rx is DEV_SLUG_RE and slug.startswith("_"):
+        return ""
+    return slug
+
+
 def slugs_in_paths(paths):
     """Slugs named by dirty paths under docs/development/<slug>/ or
     openspec/changes/<slug>/ (matched anywhere in the path)."""
@@ -256,9 +269,9 @@ def slugs_in_paths(paths):
     for p in paths:
         norm_p = p.replace("\\", "/")
         for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
-            m = rx.search(norm_p)
-            if m:
-                slugs.add(m.group(1))
+            slug = _active_slug(rx, norm_p)
+            if slug:
+                slugs.add(slug)
     return slugs
 
 
