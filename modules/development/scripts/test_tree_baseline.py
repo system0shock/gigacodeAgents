@@ -521,6 +521,59 @@ def test_stop_session_out_of_scope_blocks():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_spec_structure_session_scoped():
+    g = load_gate("gate_spec_structure")
+    lib = load_gate("_lib")
+    # Pre-existing code dirt + no OpenSpec change + baseline -> allow.
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "scratch/old.py", "x = 1\n")
+            lib.write_tree_baseline("sess-spec")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-spec"})
+            check("spec_preexisting_dirt_allow", out["decision"] == "allow", out)
+            # Session adds code without an OpenSpec change -> block (flow-skip).
+            write_file(tmp, "src/new.kt", "class N\n")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-spec"})
+            check("spec_session_code_block", out["decision"] == "block", out)
+            # No baseline -> today's behavior (block on any code change).
+            out = g.run({"hook_event_name": "Stop", "session_id": "no-baseline"})
+            check("spec_no_baseline_block", out["decision"] == "block", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+BUG_INTAKE_SCOPED = json.dumps({
+    "task_type": "bug", "behavior_change": False,
+    "expected_basis": "obvious-defect", "expected_ref": "ref",
+    "root_cause_status": "identified", "repro_status": "reproduced",
+    "scope_globs": ["src/bugs/**"], "modules": ["bugs"]})
+
+
+def test_spec_structure_bug_continuation():
+    """Multi-session bug Tier 0/1: confirmed intake pre-existing (baselined),
+    this session changes in-scope code, no OpenSpec change (by design) ->
+    exempt -> allow. Out-of-scope session code -> NOT exempt -> block."""
+    g = load_gate("gate_spec_structure")
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            write_file(tmp, "docs/development/bugfix/intake.json", BUG_INTAKE_SCOPED)
+            _approval_bound(tmp, "intake", "bugfix")
+            lib.write_tree_baseline("sess-bug")
+            write_file(tmp, "src/bugs/Fix.kt", "class Fix\n")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-bug"})
+            check("spec_bug_continuation_allow", out["decision"] == "allow", out)
+            write_file(tmp, "src/elsewhere/Other.kt", "class O\n")
+            out = g.run({"hook_event_name": "Stop", "session_id": "sess-bug"})
+            check("spec_bug_out_of_scope_block", out["decision"] == "block", out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_lib_primitives()
     test_nested_repo_paths()
@@ -534,6 +587,8 @@ def main():
     test_stop_premature_code_this_session_blocks()
     test_stop_multisession_implement()
     test_stop_session_out_of_scope_blocks()
+    test_spec_structure_session_scoped()
+    test_spec_structure_bug_continuation()
     print(f"\nAll {PASSED} tree-baseline checks passed")
 
 
