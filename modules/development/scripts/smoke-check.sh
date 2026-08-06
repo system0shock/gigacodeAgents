@@ -39,6 +39,7 @@ required=(
   "scripts/build_module_map.py"
   "scripts/test_module_map.py"
   "scripts/test_stage_order.py"
+  "scripts/test_tree_baseline.py"
   "scripts/test_quality_gates.py"
   "scripts/test_verdict.py"
   "scripts/test_scope_guard.py"
@@ -47,6 +48,12 @@ required=(
   "scripts/test_observer.py"
   ".gigacode/hooks/observer.py"
   ".gigacode/hooks/observer.html"
+  "scripts/test_doctor.py"
+  ".gigacode/commands/flow-v3-doctor.md"
+  ".gigacode/commands/flow-v3-setup-gates.md"
+  ".gigacode/commands/flow-v3-apply-gates.md"
+  "scripts/apply_quality_gates.py"
+  "scripts/test_apply_gates.py"
 )
 
 for path in "${required[@]}"; do
@@ -94,6 +101,19 @@ printf '%s' "$config_bypass" | grep -q '"decision": "block"'
 
 ask="$(printf '%s' '{"path":".github/workflows/deploy.yml"}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$ask" | grep -q '"decision": "ask"'
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle" | grep -q '"decision": "block"'
+lifecycle_mod="$(printf '%s' '{"tool_input":{"command":"python -m scripts.apply_quality_gates --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_mod" | grep -q '"decision": "block"'
+lifecycle_flagged="$(printf '%s' '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_flagged" | grep -q '"decision": "block"'
+lifecycle_glued="$(printf '%s' '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_glued" | grep -q '"decision": "block"'
+doctor_allow="$(printf '%s' '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$doctor_allow" | grep -q '"decision": "allow"'
 
 feature="$(printf '%s' '{"prompt":"/develop-feature plan-only payment retry"}' | "$python_cmd" .gigacode/hooks/gates/preflight_check.py)"
 printf '%s' "$feature" | grep -q '"decision": "allow"'
@@ -176,6 +196,7 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_gates.py
 "$python_cmd" scripts/test_prompt_consistency.py
 "$python_cmd" scripts/test_stage_order.py
+"$python_cmd" scripts/test_tree_baseline.py
 "$python_cmd" scripts/test_bug_flow.py
 "$python_cmd" scripts/test_quality_gates.py
 "$python_cmd" scripts/test_verdict.py
@@ -183,8 +204,16 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_projection.py
 "$python_cmd" scripts/test_observer.py
 "$python_cmd" scripts/test_module_map.py
+"$python_cmd" scripts/test_doctor.py
+"$python_cmd" scripts/test_apply_gates.py
 "$python_cmd" scripts/test_test_dispatch.py
 "$python_cmd" scripts/test_preflight.py
+
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+live_doctor="$("$python_cmd" scripts/gigacode_doctor.py)"
+printf '%s' "$live_doctor" | grep -q 'installation: HEALTHY'
+printf '%s' "$live_doctor" | grep -q 'workflow: READY'
 
 # gate_stage_order: a contract-stage write without the intake approval is a hard
 # stop (direct gate call, mirrors the git_guard block cases above).

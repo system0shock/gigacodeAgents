@@ -332,7 +332,7 @@ def test_verdict_empty_command():
         write_qg(fix, {"test": {"command": ""}})
         os.makedirs(os.path.join(fix, "docs", "development", "demo"))
         write_change(fix, "demo", complete=True)
-        gate._active_slugs = lambda: ["demo"]
+        gate._active_slugs = lambda session_id="": ["demo"]
         gate.compute_risk = lambda slug, event: {}
         result = gate.run({"hook_event_name": "Stop"})
         check("verdict_empty_cmd_allow", result["decision"] == "allow", result)
@@ -350,7 +350,7 @@ def test_verdict_empty_command_no_change():
     with fixture_root() as fix:
         write_qg(fix, {"test": {"command": ""}})
         os.makedirs(os.path.join(fix, "docs", "development", "demo"))
-        gate._active_slugs = lambda: ["demo"]
+        gate._active_slugs = lambda session_id="": ["demo"]
         gate.run({"hook_event_name": "Stop"})
         vpath = os.path.join(fix, "docs", "development", "demo", "verdict.json")
         check("verdict_empty_cmd_pre_plan_silent", not os.path.isfile(vpath), vpath)
@@ -1140,6 +1140,82 @@ def test_cyrillic():
               (text, obj))
 
 
+def test_git_guard_lifecycle():
+    """Task 3: the human-only lifecycle tools (apply_quality_gates.py and
+    gigacode_install.py) must be blocked for the agent BY SCRIPT NAME through
+    wrappers and Windows backslash paths, while the read-only doctor and
+    build_module_map stay allowed."""
+    gate = load_gate("git_guard")
+    check("ggl_apply_block",
+          gate.run({"tool_input": {"command": "python scripts/apply_quality_gates.py --confirm"}})["decision"] == "block")
+    check("ggl_apply_backslash_block",
+          gate.run({"tool_input": {"command": r"py -3 scripts\apply_quality_gates.py --confirm"}})["decision"] == "block")
+    check("ggl_install_wrapped_block",
+          gate.run({"tool_input": {"command": "bash -c \"python scripts/gigacode_install.py update development /tmp/x\""}})["decision"] == "block")
+    check("ggl_install_doctor_block",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_install.py doctor development /tmp/x"}})["decision"] == "block")
+    # `python -m` runs the identical module via the namespace path (no .py
+    # suffix) — must be blocked just like the basename forms.
+    check("ggl_apply_mod_block",
+          gate.run({"tool_input": {"command": "python -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_install_mod_block",
+          gate.run({"tool_input": {"command": "python -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_apply_mod_py3_block",
+          gate.run({"tool_input": {"command": "python3 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # interpreter switches/flags before `-m` must not bypass the block (live
+    # bypass: python -B -m / python -X utf8 -m / py -3 -m)
+    check("ggl_apply_mod_B_block",
+          gate.run({"tool_input": {"command": "python -B -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_install_mod_py3_block",
+          gate.run({"tool_input": {"command": "py -3 -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_apply_mod_X_block",
+          gate.run({"tool_input": {"command": "python -X utf8 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # Fix wave 3: enumerate-flag scanning was bypassed by spelling variants, so
+    # the rule is now a broad token-content match on any python leaf. B1 glued
+    # `-m`+module, B1 short-flag cluster, B2 long-option-with-value, I1 the
+    # runpy `-c` one-liner, I2 a versioned interpreter basename.
+    check("ggl_b1_glued_block",
+          gate.run({"tool_input": {"command": "python -mscripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_b1_cluster_block",
+          gate.run({"tool_input": {"command": "python -Bm scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_b2_longopt_value_block",
+          gate.run({"tool_input": {"command": "python --check-hash-based-pycs always -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_i1_runpy_block",
+          gate.run({"tool_input": {"command": "python -c \"import runpy; runpy.run_module('scripts.apply_quality_gates', run_name='__main__')\""}})["decision"] == "block")
+    check("ggl_i2_py312_block",
+          gate.run({"tool_input": {"command": "python3.12 -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    # Fix wave 4: short-flag clusters ENDING in `m` glue the module onto the
+    # final m (CPython getopt) — spaced (-Bm) and glued (-Bm<module>) forms, a
+    # bare cwd-relative run, and the gigacode_install module must all block.
+    check("ggl_w4_glued_cluster_block",
+          gate.run({"tool_input": {"command": "python -Bmscripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_w4_bare_cluster_block",
+          gate.run({"tool_input": {"command": "cd scripts && python -Bm apply_quality_gates"}})["decision"] == "block")
+    check("ggl_w4_install_cluster_block",
+          gate.run({"tool_input": {"command": "python -Om scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_w4_py3_cluster_block",
+          gate.run({"tool_input": {"command": "py -3 -Bmscripts.apply_quality_gates"}})["decision"] == "block")
+    # read-only module-map stays agent-runnable even with a switch before -m
+    check("ggl_module_map_mod_O_allow",
+          gate.run({"tool_input": {"command": "python -O -m scripts.build_module_map"}})["decision"] == "allow")
+    check("ggl_w4_module_map_cluster_allow",
+          gate.run({"tool_input": {"command": "python -Bm scripts.build_module_map"}})["decision"] == "allow")
+    check("ggl_w4_module_map_bare_cluster_allow",
+          gate.run({"tool_input": {"command": "python -Bm build_module_map"}})["decision"] == "allow")
+    # a bare package name (no scripts prefix) is not a -m lifecycle module run
+    check("ggl_pip_install_bare_allow",
+          gate.run({"tool_input": {"command": "python -m pip install apply_quality_gates"}})["decision"] == "allow")
+    # read-only doctor + module-map stay agent-runnable (incl. the -m form)
+    check("ggl_doctor_allow",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py"}})["decision"] == "allow")
+    check("ggl_doctor_json_allow",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py --json"}})["decision"] == "allow")
+    check("ggl_module_map_allow",
+          gate.run({"tool_input": {"command": "python scripts/build_module_map.py"}})["decision"] == "allow")
+    check("ggl_module_map_mod_allow",
+          gate.run({"tool_input": {"command": "python -m scripts.build_module_map"}})["decision"] == "allow")
+
+
 def main():
     test_lib()
     test_context_inject()
@@ -1157,6 +1233,7 @@ def main():
     test_verdict_empty_command()
     test_verdict_empty_command_no_change()
     test_cyrillic()
+    test_git_guard_lifecycle()
     print(f"\nAll {PASSED} gate checks passed")
 
 

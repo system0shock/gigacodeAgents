@@ -35,17 +35,28 @@ import _stage
 VERDICT_TIMEOUT_CEILING = 620  # outer Stop budget also covers gate_build before this
 
 
-def _active_slugs():
-    """Task slugs with an uncommitted change under docs/development/<slug>/."""
+def _development_slug(path):
+    """Return a task slug for a docs/development path. Directories beginning
+    with '_' are reserved storage and must never receive machine verdicts."""
+    norm = path.replace("\\", "/")
+    prefix = "docs/development/"
+    if not norm.startswith(prefix):
+        return ""
+    slug = norm[len(prefix):].split("/", 1)[0]
+    return "" if slug.startswith("_") else slug
+
+
+def _active_slugs(session_id=""):
+    """Task slugs with an uncommitted change under docs/development/<slug>/ —
+    session-scoped (dirty-tree deadlock fix): pre-existing dirt is foreign,
+    and machine verdict writes must not re-activate stale slugs."""
     slugs, seen = [], set()
     base = os.path.join(_lib.root(), "docs", "development")
-    for p in _lib.git_changed_paths():
-        norm = p.replace("\\", "/")
-        if norm.startswith("docs/development/"):
-            slug = norm[len("docs/development/"):].split("/", 1)[0]
-            if slug and slug not in seen and os.path.isdir(os.path.join(base, slug)):
-                seen.add(slug)
-                slugs.append(slug)
+    for p in _lib.session_filter(_lib.git_changed_paths(), session_id):
+        slug = _development_slug(p)
+        if slug and slug not in seen and os.path.isdir(os.path.join(base, slug)):
+            seen.add(slug)
+            slugs.append(slug)
     return slugs
 
 
@@ -152,7 +163,8 @@ def _out_of_contract(slug, changed):
 
 
 def compute_risk(slug, event):
-    changed = _lib.changed_code_files()
+    session_id = str((event or {}).get("session_id", "") or "")
+    changed = _lib.session_filter(_lib.changed_code_files(), session_id)
     return {
         "scope_diff_files": len(changed),
         "modules_touched": len(_infer_modules(changed)),
@@ -190,9 +202,11 @@ def _write_verdict(slug, verdict):
         json.dump(verdict, handle, ensure_ascii=False, indent=2)
 
 
-def produce_for(slug, selection, timeout, event):
+def produce_for(slug, selection, timeout, event, changed):
     """Run the selected (reactor or full) test command and write the verdict
-    for one slug. Returns the verdict."""
+    for one slug. Returns the verdict. `changed` is the session's changed code
+    list — the verdict binds ONLY it (code_tree(changed)), so foreign dirt
+    cannot stale the verdict."""
     rc, tail = _lib.run_command(selection["command"], timeout,
                                 cwd=selection["cwd"], env=selection["env"])
     if rc == 0:
@@ -226,7 +240,7 @@ def produce_for(slug, selection, timeout, event):
                 "red-fact невалиден (%s): для bug-задачи вердикт pass требует "
                 "целый red-факт — заявленный регрессионный тест должен "
                 "существовать в тех же байтах, что падал до фикса" % label]
-    verdict = {"stage": "verify", "result": result, "tree": _lib.code_tree(),
+    verdict = {"stage": "verify", "result": result, "tree": _lib.code_tree(changed),
                "flow": flow,
                "test_selection": {"mode": selection["mode"],
                                   "coordinates": selection["coordinates"]},
@@ -238,14 +252,15 @@ def produce_for(slug, selection, timeout, event):
 def run(event):
     if event.get("hook_event_name") != "Stop":
         return {"decision": "allow"}
+    session_id = str(event.get("session_id", "") or "")
     test_cfg = _lib.test_config()
-    changed = _lib.changed_code_files()
+    changed = _lib.session_filter(_lib.changed_code_files(), session_id)
     selection = _lib.resolve_test_selection(changed)
     if selection["mode"] == "none" or not selection["command"]:
         # No mechanical pass signal is possible. Leave an explicit fail verdict
         # (only once a change exists) so the delivery stop names the real
         # blocker instead of silently never opening.
-        for slug in _active_slugs():
+        for slug in _active_slugs(session_id):
             if _verify_ready(slug):
                 _write_verdict(slug, {
                     "stage": "verify", "result": "fail",
@@ -267,11 +282,11 @@ def run(event):
     # invalidates it), and a fail verdict for an unimplemented task is noise.
     if not changed:
         return {"decision": "allow"}
-    for slug in _active_slugs():
+    for slug in _active_slugs(session_id):
         # produce a verdict only once verify-ready (openspec tasks.md, or a bug
         # Tier 0/1 slug which has no openspec change but is still verify-ready)
         if _verify_ready(slug):
-            produce_for(slug, selection, timeout, event)
+            produce_for(slug, selection, timeout, event, changed)
     return {"decision": "allow"}
 
 

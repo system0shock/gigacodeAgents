@@ -46,6 +46,30 @@
 
 ## Быстрый старт
 
+Установка модуля в свежий проект — из корня монорепозитория:
+
+```bash
+python scripts/gigacode_install.py install analytics <путь-к-проекту>
+```
+
+Инсталлятор спросит подтверждение (или `--yes`), разложит файлы модуля и
+запишет `.gigacode/manifest.json`. Обновление — `python scripts/gigacode_install.py
+update analytics <target>`, проверка установки — `python scripts/gigacode_install.py
+doctor analytics <target>`.
+
+Команды `/flow-v3-*` — жизненный цикл установки:
+
+- `/flow-v3-doctor` — машинная диагностика: вердикты `installation: HEALTHY|BROKEN`
+  и `workflow: READY|NOT-READY`.
+- `/flow-v3-setup-gates` — интервью и черновик `quality-gates.proposed.json`
+  в корне проекта (схема — `final_validators[]` + `openspec_validate`, см.
+  [docs/quality-gates.md](docs/quality-gates.md)).
+- `/flow-v3-apply-gates` — человек применяет черновик (агент не может: `git_guard`
+  блокирует скрипт): во втором терминале
+  `python scripts/apply_quality_gates.py --confirm` — валидирует схему
+  `final_validators`/`openspec_validate`, печатает diff и бэкапит в
+  `.gigacode/tmp/quality-gates.backup.json`.
+
 Windows:
 
 ```powershell

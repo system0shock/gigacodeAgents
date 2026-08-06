@@ -23,10 +23,12 @@ import _stage
 REPRO_TIMEOUT_CEILING = 620  # below the 630s Stop hook timeout (as gate_verdict)
 
 
-def _active_bug_slugs():
-    """Seam for tests: active slugs narrowed to bug Tier 0/1."""
+def _active_bug_slugs(session_id=""):
+    """Seam for tests: active slugs narrowed to bug Tier 0/1 — session-scoped
+    (a stale bug's repro-request must not be re-run for an unrelated session;
+    machine fact writes would re-activate the stale slug)."""
     out = []
-    for slug in sorted(_stage.active_slugs()):
+    for slug in sorted(_stage.session_active_slugs(session_id)):
         ttype, tier = _stage.flow_profile(slug)
         if ttype == "bug" and tier is not None and tier <= 1:
             out.append(slug)
@@ -212,13 +214,14 @@ def produce_for(slug, req, cmd_template, timeout):
 def run(event):
     if event.get("hook_event_name") != "Stop":
         return {"decision": "allow"}
+    session_id = str(event.get("session_id", "") or "")
     qg = _lib.load_quality_gates()
     test_cfg = qg.get("test") if isinstance(qg.get("test"), dict) else {}
     cmd_template = (test_cfg.get("single_command") or "").strip()
     timeout = test_cfg.get("timeout_seconds", 600)
     timeout = max(1, timeout) if isinstance(timeout, (int, float)) else 600
     timeout = min(int(timeout), REPRO_TIMEOUT_CEILING)
-    for slug in _active_bug_slugs():
+    for slug in _active_bug_slugs(session_id):
         if _stage._bug_exception(slug):
             continue  # human-approved substitute: nothing to produce
         data, exists = _load_request(slug)

@@ -38,6 +38,7 @@ $required = @(
   "scripts/build_module_map.py",
   "scripts/test_module_map.py",
   "scripts/test_stage_order.py",
+  "scripts/test_tree_baseline.py",
   "scripts/test_quality_gates.py",
   "scripts/test_verdict.py",
   "scripts/test_scope_guard.py",
@@ -45,7 +46,13 @@ $required = @(
   ".gigacode/hooks/projection.py",
   "scripts/test_observer.py",
   ".gigacode/hooks/observer.py",
-  ".gigacode/hooks/observer.html"
+  ".gigacode/hooks/observer.html",
+  "scripts/test_doctor.py",
+  ".gigacode/commands/flow-v3-doctor.md",
+  ".gigacode/commands/flow-v3-setup-gates.md",
+  ".gigacode/commands/flow-v3-apply-gates.md",
+  "scripts/apply_quality_gates.py",
+  "scripts/test_apply_gates.py"
 )
 
 foreach ($path in $required) {
@@ -106,6 +113,29 @@ if ($selfEdit -notmatch '"decision":\s*"block"') {
 $ask = '{"path":".github/workflows/deploy.yml"}' | python .gigacode/hooks/gates/git_guard.py
 if ($ask -notmatch '"decision":\s*"ask"') {
   throw "git_guard did not ask on protected path"
+}
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+$lifecycle = '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycle -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool"
+}
+$lifecycleMod = '{"tool_input":{"command":"python -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleMod -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via python -m"
+}
+$lifecycleFlagged = '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleFlagged -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via python -B -m"
+}
+$lifecycleGlued = '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleGlued -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via glued python -m"
+}
+$doctorAllow = '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($doctorAllow -notmatch '"decision":\s*"allow"') {
+  throw "git_guard blocked the read-only doctor"
 }
 
 $feature = '{"prompt":"/develop-feature plan-only payment retry"}' | python .gigacode/hooks/gates/preflight_check.py
@@ -255,6 +285,11 @@ if ($LASTEXITCODE -ne 0) {
   throw "stage-order tests failed"
 }
 
+python scripts/test_tree_baseline.py
+if ($LASTEXITCODE -ne 0) {
+  throw "tree-baseline tests failed"
+}
+
 python scripts/test_bug_flow.py
 if ($LASTEXITCODE -ne 0) {
   throw "bug-flow tests failed"
@@ -288,6 +323,29 @@ if ($LASTEXITCODE -ne 0) {
 python scripts/test_module_map.py
 if ($LASTEXITCODE -ne 0) {
   throw "module-map tests failed"
+}
+
+python scripts/test_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "doctor tests failed"
+}
+
+python scripts/test_apply_gates.py
+if ($LASTEXITCODE -ne 0) {
+  throw "apply-gates tests failed"
+}
+
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+$liveDoctor = python scripts/gigacode_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "live doctor failed (exit $LASTEXITCODE)"
+}
+if (-not ($liveDoctor -match "installation: HEALTHY")) {
+  throw "live doctor: installation verdict not HEALTHY"
+}
+if (-not ($liveDoctor -match "workflow: READY")) {
+  throw "live doctor: workflow verdict not READY"
 }
 
 # gate_stage_order: a contract-stage write without the intake approval is a hard

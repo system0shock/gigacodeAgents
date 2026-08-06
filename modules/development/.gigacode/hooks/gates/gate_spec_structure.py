@@ -93,24 +93,23 @@ def active_changes():
         return []
 
 
-def _bug_tierless_exempt():
+def _bug_tierless_exempt(session_id=""):
     """True only when EVERY active flow is a bug Tier 0/1 with a CONFIRMED
     intake (valid approval:intake marker). Those tiers create no openspec
     change by design — their guarantee is the machine red-fact (gate_repro)
     plus the red-evidence Stop invariant (gate_stage_order), not an
     openspec/changes/<id>/. For features, bug Tier 2, or code changed with no
-    active flow, the anti-flow-theater block below must stay armed, so this
-    returns False (there must be at least one active slug and all of them must
-    be tierless bugs). active_slugs() shells out to git — Stop is not the
-    read-only projection/observer path, so this call is allowed here.
+    active flow, the anti-flow-theater block below must stay armed.
 
-    The marker check is defense-in-depth: _stage.py's docstring invariant is
-    that tier is "only ever USED behind approval:intake" — a live but
-    UNCONFIRMED intake.json (forged task_type=bug/tier<=1, never run through
-    confirm) must not be enough to earn the exemption on its own, independent
-    of whatever gate_stage_order separately requires in the same Stop
-    aggregate."""
-    active = _stage.active_slugs()
+    Session continuation (dirty-tree deadlock fix): a multi-session bug fix
+    touches only code in later sessions (all artifacts pre-existing, no
+    session-active slug). That still counts — but ONLY when the session's
+    changed code sits inside the confirmed bugs' intake scope_globs; a stale
+    confirmed bug intake alone must not exempt a flow-skip session.
+
+    active_slugs() shells out to git — Stop is not the read-only
+    projection/observer path, so this call is allowed here."""
+    active = sorted(_stage.active_slugs())
     if not active:
         return False
 
@@ -119,7 +118,26 @@ def _bug_tierless_exempt():
         return (ttype == "bug" and tier is not None and tier <= 1
                 and _stage.marker_valid(slug, "intake"))
 
-    return all(_tierless_bug(s) for s in active)
+    if not all(_tierless_bug(s) for s in active):
+        return False
+    if _stage.session_active_slugs(session_id):
+        return True
+    code = _lib.session_filter(_lib.changed_code_files(), session_id)
+    if not code:
+        return True
+    union = []
+    for slug in active:
+        path = os.path.join(_lib.root(), "docs", "development", slug,
+                            "intake.json")
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        sg = data.get("scope_globs")
+        if isinstance(sg, list):
+            union.extend(g for g in sg if isinstance(g, str))
+    return bool(union) and all(_lib.matches_globs(p, union) for p in code)
 
 
 def run(event):
@@ -157,18 +175,41 @@ def run(event):
             f"(артефакты не завершены):\n{detail}")}
 
     if name == "Stop":
-        # Trigger from the real working tree, not the agent's final message:
+        # Trigger from the real working tree, not the agent's message:
         # the message is attacker-controlled and omitting a path used to unlock
         # every Stop guarantee (red-team "flow theater"). If production code
         # changed but no OpenSpec change exists, the flow was skipped -> block.
-        code_changed = bool(_lib.changed_code_files())
+        # SESSION-SCOPED (dirty-tree deadlock fix): only code changed THIS
+        # session engages; pre-existing dirt is foreign. No baseline -> full
+        # dirty set (today's behavior).
+        session_id = str(event.get("session_id", "") or "")
+        code_changed = bool(_lib.session_filter(_lib.changed_code_files(), session_id))
         changes = active_changes()
-        if code_changed and not changes and not _bug_tierless_exempt():
+        if _lib.load_tree_baseline(session_id) is not None:
+            # Validate only the changes this session touches: a stale unclosed
+            # change (committed/clean) must not block every Stop in the repo.
+            session_slugs = _stage.slugs_in_paths(
+                _lib.session_filter(_lib.git_changed_paths(), session_id))
+            changes = [c for c in changes if c in session_slugs]
+        if code_changed and not changes and not _bug_tierless_exempt(session_id):
             return {"decision": "block", "reason": (
                 "Stop заблокирован: изменён production-код, но нет активного "
                 "openspec/changes/<id>/. Создай и провалидируй OpenSpec change "
                 "перед завершением (см. rules/openspec.md).")}
         if not changes:
+            return {"decision": "allow"}
+        if _lib.load_tree_baseline(session_id) is not None:
+            for change_id in changes:
+                ok, detail = openspec_validate([change_id, "--type", "change"])
+                if ok is None:
+                    _lib.journal_skip("gate_spec_structure", detail)
+                    return {"decision": "allow"}
+                if not ok:
+                    return {"decision": "block", "reason": (
+                        f"openspec validate {change_id} --type change --strict "
+                        f"failed:\n{detail}\n"
+                        "Исправь структуру change или заархивируй завершённые "
+                        "changes.")}
             return {"decision": "allow"}
         ok, detail = openspec_validate(["--changes"])
         if ok is None:

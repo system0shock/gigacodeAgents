@@ -87,6 +87,32 @@ MACHINE_OWNED_LOOSE = re.compile(
 # Mirror of gate_spec_structure.DENY_RE so shell-redirection writes to openspec
 # truth are caught here too (gate_spec_structure only sees WriteFile/Edit).
 OPENSPEC_TRUTH_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
+# Human-only lifecycle tools: apply_quality_gates.py and gigacode_install.py
+# mutate the installed module / apply config, so the agent must never run them.
+# Matched by basename anywhere in a token (loose, like SELF_PROTECT_LOOSE) so a
+# Windows backslash form that the normalizer folds into a glued token
+# (`scripts\apply_quality_gates.py` -> `scriptsapply_quality_gates.py`) is still
+# caught; gigacode_doctor.py (read-only) and build_module_map.py are NOT matches.
+LIFECYCLE_SCRIPT_RE = re.compile(
+    r"(?:apply_quality_gates|gigacode_install)\.py(?![A-Za-z0-9_.-])",
+    re.IGNORECASE)
+# `python -m scripts.apply_quality_gates` runs the identical module via the
+# namespace-package path (no .py suffix), so the .py-suffixed basename regex
+# above is dodged. Match the dotted `-m` module name too: an optional
+# `scripts.`/`scripts/`/`scripts\` prefix then the lifecycle module, with the
+# same word-boundary style + IGNORECASE as the basename regex. build_module_map
+# / gigacode_doctor / the module's own test_*.py modules are NOT matches.
+LIFECYCLE_MODULE_RE = re.compile(
+    r"(?:scripts[./\\])?(?:apply_quality_gates|gigacode_install)"
+    r"(?![A-Za-z0-9_.-])", re.IGNORECASE)
+# Broad token rule: any python invocation that merely NAMES the lifecycle module
+# (scripts.apply_quality_gates — spaced, glued to a flag, or inside a `-c`
+# string) is blocked. Over-blocking a benign mention is accepted house
+# self-protect posture (review Q7). The leading lookbehind keeps
+# xscripts.apply_quality_gates / scripts.apply_quality_gates_x unmatched.
+LIFECYCLE_MODULE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])scripts[./\\](?:apply_quality_gates|gigacode_install)"
+    r"(?:\.py)?(?![A-Za-z0-9_.-])", re.IGNORECASE)
 
 # Wrappers that prefix another command (the real command is their tail).
 # `command`/`exec`/`builtin` run their argument as a program, so they are
@@ -904,6 +930,40 @@ def _self_protect_catch_all(prog, leaf):
     return ""
 
 
+def _lifecycle_script(leaf):
+    """Return the human-only lifecycle script a leaf invokes — the basename
+    (`apply_quality_gates.py`), the dotted/`-m` module name, or any python
+    mention of the lifecycle module. '' when the leaf is not a lifecycle tool."""
+    for tok in leaf:
+        m = LIFECYCLE_SCRIPT_RE.search(_sq(tok).replace("\\", "/"))
+        if m:
+            return m.group(0)
+    prog = _prog(leaf[0])
+    if prog == "py" or prog.startswith("python"):  # python, python3.12, py, ...
+        # Block on the module NAME anywhere in the arguments (closes the glued
+        # `-mscripts.apply_quality_gates`, the long-option-value spacing trick,
+        # and the `-c "import runpy; runpy.run_module('scripts.apply_...')"` run).
+        for tok in leaf[1:]:
+            if LIFECYCLE_MODULE_TOKEN_RE.search(_sq(tok)):
+                return "python lifecycle module"
+        for i, tok in enumerate(leaf[1:], start=1):
+            # `-m <module>` runs the module by bare or scripts-prefixed name; the
+            # module value is the glued `-m` remainder or the next token. A short
+            # cluster ending in `m` (`-Bm`, `-Om`, `-Emscripts\...`) parses the
+            # same way under CPython getopt (the module glues onto the final m).
+            mc = re.match(r"^-[A-Za-z]*m(.*)$", tok)
+            if tok == "-m" and i + 1 < len(leaf):
+                val = _sq(leaf[i + 1])
+            elif mc and (mc.group(1) or i + 1 < len(leaf)):
+                val = mc.group(1) if mc.group(1) else _sq(leaf[i + 1])
+            else:
+                continue
+            m = LIFECYCLE_MODULE_RE.search(_sq(val))
+            if m:
+                return m.group(0)
+    return ""
+
+
 def inspect_command(command):
     """Return (decision, reason) for a shell command: 'block'/'ask'/''."""
     pending_ask = ""
@@ -935,6 +995,10 @@ def inspect_command(command):
                 if SELF_PROTECT_RE.search(ts) or GIT_DIR_RE.search(ts):
                     cwd_prefix = ts.rstrip("/") + "/"
                 break  # only the first path operand is the cd target
+        lifecycle = _lifecycle_script(leaf)
+        if lifecycle:
+            return "block", (f"Blocked '{lifecycle}': a human-only lifecycle tool "
+                             "that must be run outside the agent session.")
         if prog == "git":
             # Aliases/config loaded from env or an include file can't be expanded
             # here — block the (illegitimate) pattern outright.

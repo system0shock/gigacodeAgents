@@ -29,7 +29,13 @@ $required = @(
   "docs/templates/feature-analysis.adoc",
   "rules/reverse-analysis.md",
   "rules/branch-naming.md",
-  "README.md"
+  "README.md",
+  "scripts/test_doctor.py",
+  ".gigacode/commands/flow-v3-doctor.md",
+  ".gigacode/commands/flow-v3-setup-gates.md",
+  ".gigacode/commands/flow-v3-apply-gates.md",
+  "scripts/apply_quality_gates.py",
+  "scripts/test_apply_gates.py"
 )
 
 foreach ($path in $required) {
@@ -102,6 +108,25 @@ if ($LASTEXITCODE -ne 0) { throw "test_gates.py failed" }
 python scripts/test_module_map.py
 if ($LASTEXITCODE -ne 0) { throw "test_module_map.py failed" }
 
+python scripts/test_doctor.py
+if ($LASTEXITCODE -ne 0) { throw "test_doctor.py failed" }
+
+python scripts/test_apply_gates.py
+if ($LASTEXITCODE -ne 0) { throw "test_apply_gates.py failed" }
+
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+$liveDoctor = python scripts/gigacode_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "live doctor failed (exit $LASTEXITCODE)"
+}
+if (-not ($liveDoctor -match "installation: HEALTHY")) {
+  throw "live doctor: installation verdict not HEALTHY"
+}
+if (-not ($liveDoctor -match "workflow: READY")) {
+  throw "live doctor: workflow verdict not READY"
+}
+
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {
   throw "Serena profile check failed (exit $LASTEXITCODE); no settings were changed. Output: $serenaStatus"
@@ -114,6 +139,29 @@ switch ($serenaStatus) {
 
 python scripts/test_serena_profile.py --allow-enabled-profile
 if ($LASTEXITCODE -ne 0) { throw "test_serena_profile.py failed" }
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+$lifecycle = '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycle -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool"
+}
+$lifecycleMod = '{"tool_input":{"command":"python -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleMod -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via python -m"
+}
+$lifecycleFlagged = '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleFlagged -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via python -B -m"
+}
+$lifecycleGlued = '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleGlued -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via glued python -m"
+}
+$doctorAllow = '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($doctorAllow -notmatch '"decision":\s*"allow"') {
+  throw "git_guard blocked the read-only doctor"
+}
 
 $launcher = '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse
 if ($launcher -notmatch '"permissionDecision":\s*"deny"') {

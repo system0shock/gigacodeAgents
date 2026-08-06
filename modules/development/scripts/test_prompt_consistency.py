@@ -151,4 +151,19 @@ check("machine_owned_repro",
 check("repro_stage_declared",
       any(st.get("id") == "repro" for st in stages_doc["stages"]))
 
+# 17. /flow-v3-* lifecycle commands (Task 3): the three command files exist and
+# their bodies reference the exact machine entry points so the prompt and the
+# shipped tool cannot drift.
+FLOW_V3 = ("flow-v3-doctor.md", "flow-v3-setup-gates.md", "flow-v3-apply-gates.md")
+for cmd in FLOW_V3:
+    check("flow_v3_exists:" + cmd,
+          os.path.isfile(os.path.join(ROOT, ".gigacode", "commands", cmd)), cmd)
+doctor_cmd = read(os.path.join(".gigacode", "commands", "flow-v3-doctor.md"))
+check("flow_v3_doctor_refs_doctor", "scripts/gigacode_doctor.py" in doctor_cmd)
+apply_cmd = read(os.path.join(".gigacode", "commands", "flow-v3-apply-gates.md"))
+check("flow_v3_apply_refs_apply", "apply_quality_gates.py --confirm" in apply_cmd)
+setup_cmd = read(os.path.join(".gigacode", "commands", "flow-v3-setup-gates.md"))
+check("flow_v3_setup_refs_proposed", "quality-gates.proposed.json" in setup_cmd)
+check("flow_v3_setup_refs_schema", "docs/quality-gates.md" in setup_cmd)
+
 print("PASSED %d consistency checks" % PASSED)

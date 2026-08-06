@@ -31,6 +31,12 @@ required=(
   "rules/reverse-analysis.md"
   "rules/branch-naming.md"
   "README.md"
+  "scripts/test_doctor.py"
+  ".gigacode/commands/flow-v3-doctor.md"
+  ".gigacode/commands/flow-v3-setup-gates.md"
+  ".gigacode/commands/flow-v3-apply-gates.md"
+  "scripts/apply_quality_gates.py"
+  "scripts/test_apply_gates.py"
 )
 
 for path in "${required[@]}"; do
@@ -115,6 +121,15 @@ done
 python scripts/test_router.py
 python scripts/test_gates.py
 python scripts/test_module_map.py
+python scripts/test_doctor.py
+python scripts/test_apply_gates.py
+
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+live_doctor="$(python scripts/gigacode_doctor.py)"
+printf '%s' "$live_doctor" | grep -q 'installation: HEALTHY'
+printf '%s' "$live_doctor" | grep -q 'workflow: READY'
+
 if ! serena_status="$(python scripts/configure_serena.py status)"; then
   echo "Serena profile check failed; no settings were changed:" >&2
   printf '%s\n' "$serena_status" >&2
@@ -127,6 +142,19 @@ case "$serena_status" in
 esac
 
 python scripts/test_serena_profile.py --allow-enabled-profile
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle" | grep -q '"decision": "block"'
+lifecycle_mod="$(printf '%s' '{"tool_input":{"command":"python -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_mod" | grep -q '"decision": "block"'
+lifecycle_flagged="$(printf '%s' '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_flagged" | grep -q '"decision": "block"'
+lifecycle_glued="$(printf '%s' '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_glued" | grep -q '"decision": "block"'
+doctor_allow="$(printf '%s' '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$doctor_allow" | grep -q '"decision": "allow"'
 
 launcher="$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse)"
 printf '%s' "$launcher" | grep -q '"permissionDecision": "deny"'
