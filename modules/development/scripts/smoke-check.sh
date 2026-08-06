@@ -48,6 +48,7 @@ required=(
   "scripts/test_observer.py"
   ".gigacode/hooks/observer.py"
   ".gigacode/hooks/observer.html"
+  "scripts/test_doctor.py"
 )
 
 for path in "${required[@]}"; do
@@ -185,6 +186,7 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_projection.py
 "$python_cmd" scripts/test_observer.py
 "$python_cmd" scripts/test_module_map.py
+"$python_cmd" scripts/test_doctor.py
 "$python_cmd" scripts/test_test_dispatch.py
 "$python_cmd" scripts/test_preflight.py
 

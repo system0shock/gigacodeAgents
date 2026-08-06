@@ -1,7 +1,7 @@
 {
   "module": "analytics",
   "version": "0.1.0",
-  "generated": "2026-08-06T08:29:43Z",
+  "generated": "2026-08-06T10:36:11Z",
   "files": {
     ".gigacode/agents/code-mapping.md": {
       "sha256": "f605c10a11a4442b5cf17c5bdbbb3647b1f09ebf9f808d902a2ed0391f762c72",
@@ -223,12 +223,20 @@
       "sha256": "c0c1238a5b7133e034c8e2cc90147bd86f93a4e7035f9762609535a73c870fa4",
       "class": "machine"
     },
+    "scripts/gigacode_doctor.py": {
+      "sha256": "388db943fc029c4bc66c74948fe5c48d4da0e1340532ef0a9b41f2f639a86534",
+      "class": "machine"
+    },
     "scripts/smoke-check.ps1": {
-      "sha256": "b3674574628a1c6b2dd344fa16f3510089134d7b2caed6a123539496c47af9c3",
+      "sha256": "c67fa45666c5cb09e41289e2fc190a2e757fb1e19f23c48933bcdcf48c63404b",
       "class": "machine"
     },
     "scripts/smoke-check.sh": {
-      "sha256": "8d609795ce4f5366ed2c252dd76c876cc04dd083e93cf70e4dc199052df020b7",
+      "sha256": "7c804ab1c7695945112dd1c40f3279cce05f628dc7fe228619b2e06c688fb436",
+      "class": "machine"
+    },
+    "scripts/test_doctor.py": {
+      "sha256": "32489b967e4b2b1ea8b39db8f7799dd0ac707f3ff16609e2b6308bd69c1d9582",
       "class": "machine"
     },
     "scripts/test_gates.py": {

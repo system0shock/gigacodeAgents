@@ -46,7 +46,8 @@ $required = @(
   ".gigacode/hooks/projection.py",
   "scripts/test_observer.py",
   ".gigacode/hooks/observer.py",
-  ".gigacode/hooks/observer.html"
+  ".gigacode/hooks/observer.html",
+  "scripts/test_doctor.py"
 )
 
 foreach ($path in $required) {
@@ -294,6 +295,11 @@ if ($LASTEXITCODE -ne 0) {
 python scripts/test_module_map.py
 if ($LASTEXITCODE -ne 0) {
   throw "module-map tests failed"
+}
+
+python scripts/test_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "doctor tests failed"
 }
 
 # gate_stage_order: a contract-stage write without the intake approval is a hard

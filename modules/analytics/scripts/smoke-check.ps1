@@ -29,7 +29,8 @@ $required = @(
   "docs/templates/feature-analysis.adoc",
   "rules/reverse-analysis.md",
   "rules/branch-naming.md",
-  "README.md"
+  "README.md",
+  "scripts/test_doctor.py"
 )
 
 foreach ($path in $required) {
@@ -101,6 +102,9 @@ python scripts/test_gates.py
 if ($LASTEXITCODE -ne 0) { throw "test_gates.py failed" }
 python scripts/test_module_map.py
 if ($LASTEXITCODE -ne 0) { throw "test_module_map.py failed" }
+
+python scripts/test_doctor.py
+if ($LASTEXITCODE -ne 0) { throw "test_doctor.py failed" }
 
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {

@@ -31,6 +31,7 @@ required=(
   "rules/reverse-analysis.md"
   "rules/branch-naming.md"
   "README.md"
+  "scripts/test_doctor.py"
 )
 
 for path in "${required[@]}"; do
@@ -115,6 +116,7 @@ done
 python scripts/test_router.py
 python scripts/test_gates.py
 python scripts/test_module_map.py
+python scripts/test_doctor.py
 if ! serena_status="$(python scripts/configure_serena.py status)"; then
   echo "Serena profile check failed; no settings were changed:" >&2
   printf '%s\n' "$serena_status" >&2

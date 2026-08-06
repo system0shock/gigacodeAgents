@@ -309,6 +309,40 @@ def test_doctor_passthrough(fixture):
         shutil.rmtree(target, ignore_errors=True)
 
 
+def test_doctor_missing(fixture):
+    """A missing doctor script must exit non-zero with a clear message (not a
+    raw traceback)."""
+    env = {"GIGACODE_INSTALL_SOURCE": fixture}
+    target = tempfile.mkdtemp(prefix="gigacode-doctor-missing-")
+    try:
+        shutil.rmtree(target)
+        os.makedirs(target)
+        rc, out, err = run_installer(["doctor", "dev-fixture", target], env=env)
+        check("doctor missing exit non-zero", rc != 0, f"rc={rc} err={err}")
+        combined = out + " " + err
+        check("doctor missing names the script", "gigacode_doctor.py" in combined, combined)
+        check("doctor missing no traceback", "Traceback" not in combined, combined)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def test_doctor_exit_propagation(fixture):
+    """A trivial stub doctor's non-zero exit code must propagate to the
+    installer's return code."""
+    env = {"GIGACODE_INSTALL_SOURCE": fixture}
+    target = tempfile.mkdtemp(prefix="gigacode-doctor-rc-")
+    try:
+        doctor_script = os.path.join(target, "scripts", "gigacode_doctor.py")
+        os.makedirs(os.path.dirname(doctor_script), exist_ok=True)
+        with open(doctor_script, "w", encoding="utf-8") as fh:
+            fh.write("import sys\nprint('STUB-EXITING-7')\nsys.exit(7)\n")
+        rc, out, err = run_installer(["doctor", "dev-fixture", target], env=env)
+        check("doctor exit code propagates", rc == 7, f"rc={rc} stdout={out} err={err}")
+        check("doctor stub output printed", "STUB-EXITING-7" in out, out)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def test_stale_source(fixture):
     """A manifest-listed source file that vanished -> house-style Russian error
     naming the file and advising make-manifest (not a raw traceback)."""
@@ -347,6 +381,8 @@ def main():
             shutil.rmtree(target, ignore_errors=True)
         test_confirmation_gate(fixture)
         test_doctor_passthrough(fixture)
+        test_doctor_missing(fixture)
+        test_doctor_exit_propagation(fixture)
         test_stale_source(fixture)
     finally:
         shutil.rmtree(fixture, ignore_errors=True)
