@@ -123,6 +123,13 @@ python scripts/test_gates.py
 python scripts/test_module_map.py
 python scripts/test_doctor.py
 python scripts/test_apply_gates.py
+
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+live_doctor="$(python scripts/gigacode_doctor.py)"
+printf '%s' "$live_doctor" | grep -q 'installation: HEALTHY'
+printf '%s' "$live_doctor" | grep -q 'workflow: READY'
+
 if ! serena_status="$(python scripts/configure_serena.py status)"; then
   echo "Serena profile check failed; no settings were changed:" >&2
   printf '%s\n' "$serena_status" >&2
@@ -140,6 +147,8 @@ python scripts/test_serena_profile.py --allow-enabled-profile
 # doctor stays agent-runnable (round-trip through the piped-JSON CLI).
 lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$lifecycle" | grep -q '"decision": "block"'
+lifecycle_mod="$(printf '%s' '{"tool_input":{"command":"python -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_mod" | grep -q '"decision": "block"'
 lifecycle_flagged="$(printf '%s' '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$lifecycle_flagged" | grep -q '"decision": "block"'
 lifecycle_glued="$(printf '%s' '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"

@@ -212,6 +212,39 @@ def test_non_dict_proposed_root():
             shutil.rmtree(fix, ignore_errors=True)
 
 
+def test_clean_code_non_dict():
+    """A proposed clean_code that is not a dict must fail validation cleanly
+    (exit 1), never apply, and name the key."""
+    fix = build_fixture()
+    try:
+        bad = copy.deepcopy(QG_PROPOSED)
+        bad["clean_code"] = "max_file_lines: 400"
+        _write(fix, "quality-gates.proposed.json", json.dumps(bad))
+        rc, out, err = run_apply(fix, "--confirm",
+                                 env={"GIGACODE_APPLY_SKIP_PREFLIGHT": "1"})
+        check("clean_code-non-dict exit 1", rc == 1, f"rc={rc} out={out} err={err}")
+        check("clean_code-non-dict untouched", read_qg(fix) == QG_CURRENT, read_qg(fix))
+        check("clean_code-non-dict names clean_code", "clean_code" in (out + err),
+              out + err)
+    finally:
+        shutil.rmtree(fix, ignore_errors=True)
+
+
+def test_clean_code_absent_advisory():
+    """A proposed profile WITHOUT clean_code applies fine (exit 0) but prints an
+    advisory that gate_clean_code will use defaults (warn, not failure)."""
+    fix = build_fixture()
+    try:
+        rc, out, err = run_apply(fix, "--confirm",
+                                 env={"GIGACODE_APPLY_SKIP_PREFLIGHT": "1"})
+        check("clean_code-absent exit 0", rc == 0, f"rc={rc} out={out} err={err}")
+        check("clean_code-absent applied", read_qg(fix) == QG_PROPOSED, read_qg(fix))
+        check("clean_code-absent advisory", "clean_code" in out
+              and "дефолтные" in out, out)
+    finally:
+        shutil.rmtree(fix, ignore_errors=True)
+
+
 def test_diff_mentions_change():
     fix = build_fixture()
     try:
@@ -229,6 +262,7 @@ def main():
     for fn in (test_apply_valid, test_missing_confirm, test_absent_proposed,
                test_invalid_schema, test_preflight_failure_restores,
                test_preflight_failure_no_previous, test_non_dict_proposed_root,
+               test_clean_code_non_dict, test_clean_code_absent_advisory,
                test_diff_mentions_change):
         fn()
     print(f"\nAll {PASSED} apply-gates checks passed")

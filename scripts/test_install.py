@@ -343,6 +343,34 @@ def test_doctor_exit_propagation(fixture):
         shutil.rmtree(target, ignore_errors=True)
 
 
+def test_corrupt_target_manifest(fixture):
+    """A corrupt (invalid JSON) target manifest -> update refuses cleanly with a
+    house-style Russian error naming the manifest, no traceback."""
+    env = {"GIGACODE_INSTALL_SOURCE": fixture}
+    target = tempfile.mkdtemp(prefix="gigacode-corrupt-manifest-")
+    try:
+        shutil.rmtree(target)
+        os.makedirs(target)
+        rc, out, err = run_installer(
+            ["install", "dev-fixture", target, "--yes"], env=env
+        )
+        check("corrupt install exit", rc == 0, f"rc={rc} out={out} err={err}")
+        mpath = os.path.join(target, ".gigacode", "manifest.json")
+        with open(mpath, "w", encoding="utf-8") as fh:
+            fh.write("{ not valid json")
+        rc, out, err = run_installer(
+            ["update", "dev-fixture", target, "--yes"], env=env
+        )
+        check("corrupt update refused (rc!=0)", rc != 0,
+              f"rc={rc} out={out} err={err}")
+        combined = out + " " + err
+        check("corrupt no traceback", "Traceback" not in combined, combined)
+        check("corrupt names manifest", "manifest" in combined.lower(), combined)
+        check("corrupt advises make-manifest", "make-manifest" in combined, combined)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def test_stale_source(fixture):
     """A manifest-listed source file that vanished -> house-style Russian error
     naming the file and advising make-manifest (not a raw traceback)."""
@@ -383,6 +411,7 @@ def main():
         test_doctor_passthrough(fixture)
         test_doctor_missing(fixture)
         test_doctor_exit_propagation(fixture)
+        test_corrupt_target_manifest(fixture)
         test_stale_source(fixture)
     finally:
         shutil.rmtree(fixture, ignore_errors=True)

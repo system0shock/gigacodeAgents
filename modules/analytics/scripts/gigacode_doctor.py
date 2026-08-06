@@ -45,10 +45,13 @@ QG_SCHEMA_REM = ("исправьте структуру .gigacode/quality-gates.
 
 
 def _sha256(path):
+    # Line-ending-normalized hashing: \r\n -> \n so an installed machine file
+    # hashes identically to the source manifest across checkouts with different
+    # core.autocrlf (LF vs CRLF on disk must not fail the A1 check).
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
+            h.update(chunk.replace(b"\r\n", b"\n"))
     return h.hexdigest()
 
 

@@ -91,10 +91,13 @@ def _read_version(source_root):
 
 
 def _sha256(path):
+    # Line-ending-normalized hashing: \r\n -> \n so the manifest is portable
+    # across checkouts with different core.autocrlf (a fresh clone hashes the
+    # same file identically whether it lands LF or CRLF on disk).
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
+            h.update(chunk.replace(b"\r\n", b"\n"))
     return h.hexdigest()
 
 
@@ -180,8 +183,24 @@ def make_manifest(module):
 def _load_manifest(path):
     if not os.path.isfile(path):
         raise SystemExit(f"манифест не найден: {path}")
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (json.JSONDecodeError, ValueError) as exc:
+        # Corrupt manifest -> clean house-style error (naming the file, advising
+        # make-manifest) instead of a raw traceback.
+        raise SystemExit(
+            f"манифест невалиден JSON: {path}\n"
+            "исправьте или регенерируйте его: "
+            "python scripts/gigacode_install.py make-manifest <module>"
+        )
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+        raise SystemExit(
+            f"манифест повреждён (нет корректного ключа 'files'): {path}\n"
+            "регенерируйте его: "
+            "python scripts/gigacode_install.py make-manifest <module>"
+        )
+    return manifest
 
 
 def _confirm(action_desc, yes):

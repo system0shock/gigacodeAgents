@@ -75,6 +75,9 @@ def _validate(proposed):
     if not (isinstance(globs, list) and globs
             and all(isinstance(g, str) for g in globs)):
         problems.append("test_globs: должен быть непустым списком строк")
+    clean_code = proposed.get("clean_code")
+    if clean_code is not None and not isinstance(clean_code, dict):
+        problems.append("clean_code: должен быть объектом (словарём)")
     return problems
 
 
@@ -121,6 +124,10 @@ def main(argv):
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
         return 1
+
+    if "clean_code" not in proposed:
+        print("замечание: clean_code отсутствует в профиле; gate_clean_code "
+              "будет использовать дефолтные пороги.")
 
     qg_path = _abspath(QG_REL)
     current_text = ""

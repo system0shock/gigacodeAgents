@@ -114,6 +114,19 @@ if ($LASTEXITCODE -ne 0) { throw "test_doctor.py failed" }
 python scripts/test_apply_gates.py
 if ($LASTEXITCODE -ne 0) { throw "test_apply_gates.py failed" }
 
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+$liveDoctor = python scripts/gigacode_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "live doctor failed (exit $LASTEXITCODE)"
+}
+if (-not ($liveDoctor -match "installation: HEALTHY")) {
+  throw "live doctor: installation verdict not HEALTHY"
+}
+if (-not ($liveDoctor -match "workflow: READY")) {
+  throw "live doctor: workflow verdict not READY"
+}
+
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {
   throw "Serena profile check failed (exit $LASTEXITCODE); no settings were changed. Output: $serenaStatus"

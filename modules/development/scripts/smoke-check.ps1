@@ -335,6 +335,19 @@ if ($LASTEXITCODE -ne 0) {
   throw "apply-gates tests failed"
 }
 
+# Final-fix regression gate: the live doctor against this module's own tree must
+# pass (both verdict lines) — catches stale / checkout-dependent manifest hashes.
+$liveDoctor = python scripts/gigacode_doctor.py
+if ($LASTEXITCODE -ne 0) {
+  throw "live doctor failed (exit $LASTEXITCODE)"
+}
+if (-not ($liveDoctor -match "installation: HEALTHY")) {
+  throw "live doctor: installation verdict not HEALTHY"
+}
+if (-not ($liveDoctor -match "workflow: READY")) {
+  throw "live doctor: workflow verdict not READY"
+}
+
 # gate_stage_order: a contract-stage write without the intake approval is a hard
 # stop (direct gate call, mirrors the git_guard block cases above).
 $stageBlock = '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"docs/development/smoke-nope/contract.json"}}' | python .gigacode/hooks/gates/gate_stage_order.py

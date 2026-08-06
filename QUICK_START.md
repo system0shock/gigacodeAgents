@@ -55,22 +55,18 @@ python .gigacode/hooks/gates/test_preflight.py --suite --all
 Подробности и reactor-пример: [quality-gates.md](modules/development/docs/quality-gates.md).
 
 Smoke-проверка запускается автоматически в конце установки; вручную её можно
-выполнить так:
+выполнить из корня установленного проекта:
 
 Windows:
 
 ```powershell
-cd modules\development
 .\scripts\smoke-check.ps1      # должно закончиться "Smoke check passed"
-gigacode
 ```
 
 Linux/macOS:
 
 ```bash
-cd modules/development
 bash scripts/smoke-check.sh
-gigacode
 ```
 
 Первая задача в сессии (режим `plan-only` — план без правок кода):
