@@ -1,7 +1,7 @@
 {
   "module": "development",
   "version": "0.1.0",
-  "generated": "2026-08-06T18:49:47Z",
+  "generated": "2026-08-06T19:04:50Z",
   "files": {
     ".gigacode/agents/coder.md": {
       "sha256": "41b73089ed1ca3446e4fb98895784199c60f02f57cdbe0d39194c952fb23c485",
@@ -128,7 +128,7 @@
       "class": "machine"
     },
     ".gigacode/hooks/gates/git_guard.py": {
-      "sha256": "50bd96d4574514ace142a9a8f2e624b3d0ab70ca5e998030fcc794ff3fb07741",
+      "sha256": "0f3383e89bf1f12c3d711187fe6596524fd9f825edc8d291d074f06f6c51c843",
       "class": "machine"
     },
     ".gigacode/hooks/gates/preflight_check.py": {
@@ -356,7 +356,7 @@
       "class": "machine"
     },
     "scripts/test_gates.py": {
-      "sha256": "dc31c2a589baf29b659ccdeb6e1a1cfc395bdb2cf7bac7089b3cc443306d48fd",
+      "sha256": "0f745eb5f64a58ecb80d70ad08835853a8a6bc7da39084ae4e902b80f4db7de6",
       "class": "machine"
     },
     "scripts/test_integrity.py": {

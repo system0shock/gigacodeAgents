@@ -948,11 +948,14 @@ def _lifecycle_script(leaf):
                 return "python lifecycle module"
         for i, tok in enumerate(leaf[1:], start=1):
             # `-m <module>` runs the module by bare or scripts-prefixed name; the
-            # module value is the glued `-m` remainder or the next token.
+            # module value is the glued `-m` remainder or the next token. A short
+            # cluster ending in `m` (`-Bm`, `-Om`, `-Emscripts\...`) parses the
+            # same way under CPython getopt (the module glues onto the final m).
+            mc = re.match(r"^-[A-Za-z]*m(.*)$", tok)
             if tok == "-m" and i + 1 < len(leaf):
                 val = _sq(leaf[i + 1])
-            elif tok.startswith("-m") and len(tok) > 2:
-                val = tok[2:]
+            elif mc and (mc.group(1) or i + 1 < len(leaf)):
+                val = mc.group(1) if mc.group(1) else _sq(leaf[i + 1])
             else:
                 continue
             m = LIFECYCLE_MODULE_RE.search(_sq(val))

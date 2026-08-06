@@ -618,9 +618,24 @@ def test_git_guard_lifecycle():
           gate.run({"tool_input": {"command": "python -c \"import runpy; runpy.run_module('scripts.apply_quality_gates', run_name='__main__')\""}})["decision"] == "block")
     check("ggl_i2_py312_block",
           gate.run({"tool_input": {"command": "python3.12 -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    # Fix wave 4: short-flag clusters ENDING in `m` glue the module onto the
+    # final m (CPython getopt) — spaced (-Bm) and glued (-Bm<module>) forms, a
+    # bare cwd-relative run, and the gigacode_install module must all block.
+    check("ggl_w4_glued_cluster_block",
+          gate.run({"tool_input": {"command": "python -Bmscripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_w4_bare_cluster_block",
+          gate.run({"tool_input": {"command": "cd scripts && python -Bm apply_quality_gates"}})["decision"] == "block")
+    check("ggl_w4_install_cluster_block",
+          gate.run({"tool_input": {"command": "python -Om scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_w4_py3_cluster_block",
+          gate.run({"tool_input": {"command": "py -3 -Bmscripts.apply_quality_gates"}})["decision"] == "block")
     # read-only module-map stays agent-runnable even with a switch before -m
     check("ggl_module_map_mod_O_allow",
           gate.run({"tool_input": {"command": "python -O -m scripts.build_module_map"}})["decision"] == "allow")
+    check("ggl_w4_module_map_cluster_allow",
+          gate.run({"tool_input": {"command": "python -Bm scripts.build_module_map"}})["decision"] == "allow")
+    check("ggl_w4_module_map_bare_cluster_allow",
+          gate.run({"tool_input": {"command": "python -Bm build_module_map"}})["decision"] == "allow")
     # a bare package name (no scripts prefix) is not a -m lifecycle module run
     check("ggl_pip_install_bare_allow",
           gate.run({"tool_input": {"command": "python -m pip install apply_quality_gates"}})["decision"] == "allow")
