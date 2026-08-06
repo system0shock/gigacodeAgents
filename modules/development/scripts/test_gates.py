@@ -1170,9 +1170,26 @@ def test_git_guard_lifecycle():
           gate.run({"tool_input": {"command": "py -3 -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
     check("ggl_apply_mod_X_block",
           gate.run({"tool_input": {"command": "python -X utf8 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # Fix wave 3: enumerate-flag scanning was bypassed by spelling variants, so
+    # the rule is now a broad token-content match on any python leaf. B1 glued
+    # `-m`+module, B1 short-flag cluster, B2 long-option-with-value, I1 the
+    # runpy `-c` one-liner, I2 a versioned interpreter basename.
+    check("ggl_b1_glued_block",
+          gate.run({"tool_input": {"command": "python -mscripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_b1_cluster_block",
+          gate.run({"tool_input": {"command": "python -Bm scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_b2_longopt_value_block",
+          gate.run({"tool_input": {"command": "python --check-hash-based-pycs always -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_i1_runpy_block",
+          gate.run({"tool_input": {"command": "python -c \"import runpy; runpy.run_module('scripts.apply_quality_gates', run_name='__main__')\""}})["decision"] == "block")
+    check("ggl_i2_py312_block",
+          gate.run({"tool_input": {"command": "python3.12 -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
     # read-only module-map stays agent-runnable even with a switch before -m
     check("ggl_module_map_mod_O_allow",
           gate.run({"tool_input": {"command": "python -O -m scripts.build_module_map"}})["decision"] == "allow")
+    # a bare package name (no scripts prefix) is not a -m lifecycle module run
+    check("ggl_pip_install_bare_allow",
+          gate.run({"tool_input": {"command": "python -m pip install apply_quality_gates"}})["decision"] == "allow")
     # read-only doctor + module-map stay agent-runnable (incl. the -m form)
     check("ggl_doctor_allow",
           gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py"}})["decision"] == "allow")

@@ -142,6 +142,8 @@ lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality
 printf '%s' "$lifecycle" | grep -q '"decision": "block"'
 lifecycle_flagged="$(printf '%s' '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$lifecycle_flagged" | grep -q '"decision": "block"'
+lifecycle_glued="$(printf '%s' '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_glued" | grep -q '"decision": "block"'
 doctor_allow="$(printf '%s' '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$doctor_allow" | grep -q '"decision": "allow"'
 

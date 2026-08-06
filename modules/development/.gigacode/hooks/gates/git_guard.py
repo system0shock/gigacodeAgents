@@ -105,14 +105,14 @@ LIFECYCLE_SCRIPT_RE = re.compile(
 LIFECYCLE_MODULE_RE = re.compile(
     r"(?:scripts[./\\])?(?:apply_quality_gates|gigacode_install)"
     r"(?![A-Za-z0-9_.-])", re.IGNORECASE)
-# Python interpreter basenames (as _prog lowercases + .exe-strips them) that
-# can run a module via `-m`; pythonw is deliberately excluded (no console, not
-# used in the agent flow here).
-PYTHON_PROGS = {"python", "python3", "python2", "py"}
-# Interpreter switches that consume a following value argument (`-X utf8`,
-# `-W ignore`, `-c code`); everything else is a boolean switch. Skipping the
-# value keeps the `-m` scan from mistaking it for a script path.
-PYTHON_VALUE_FLAGS = {"-c", "-W", "-X"}
+# Broad token rule: any python invocation that merely NAMES the lifecycle module
+# (scripts.apply_quality_gates — spaced, glued to a flag, or inside a `-c`
+# string) is blocked. Over-blocking a benign mention is accepted house
+# self-protect posture (review Q7). The leading lookbehind keeps
+# xscripts.apply_quality_gates / scripts.apply_quality_gates_x unmatched.
+LIFECYCLE_MODULE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])scripts[./\\](?:apply_quality_gates|gigacode_install)"
+    r"(?:\.py)?(?![A-Za-z0-9_.-])", re.IGNORECASE)
 
 # Wrappers that prefix another command (the real command is their tail).
 # `command`/`exec`/`builtin` run their argument as a program, so they are
@@ -932,34 +932,32 @@ def _self_protect_catch_all(prog, leaf):
 
 def _lifecycle_script(leaf):
     """Return the human-only lifecycle script a leaf invokes — the basename
-    (`apply_quality_gates.py`) or, for `python -m scripts.apply_quality_gates`,
-    the dotted module name. '' when the leaf is not a lifecycle tool."""
+    (`apply_quality_gates.py`), the dotted/`-m` module name, or any python
+    mention of the lifecycle module. '' when the leaf is not a lifecycle tool."""
     for tok in leaf:
         m = LIFECYCLE_SCRIPT_RE.search(_sq(tok).replace("\\", "/"))
         if m:
             return m.group(0)
-    # `python -m` executes the same module through the namespace-package path
-    # (no `.py` suffix), so the basename scan above misses it. Only when the
-    # program is a python interpreter, scan its arguments for a `-m` flag at ANY
-    # position (skipping interpreter switches and their values that can legally
-    # precede it, e.g. `python -B -m`, `python -X utf8 -m`, `py -3 -m`) and then
-    # match the module name right after it against the dotted-module regex.
-    if (len(leaf) > 2 and _prog(leaf[0]) in PYTHON_PROGS):
-        i = 1
-        while i < len(leaf):
-            tok = leaf[i]
-            if tok == "-m":
-                if i + 1 < len(leaf):
-                    m = LIFECYCLE_MODULE_RE.search(_sq(leaf[i + 1]))
-                    if m:
-                        return m.group(0)
-                break  # the -m module name was consumed; a later -m is the module's own arg
-            if tok.startswith("-"):
-                # an interpreter switch; value-taking switches also consume the
-                # following token so `-X utf8` is not mistaken for a script path
-                i += 2 if tok in PYTHON_VALUE_FLAGS else 1
+    prog = _prog(leaf[0])
+    if prog == "py" or prog.startswith("python"):  # python, python3.12, py, ...
+        # Block on the module NAME anywhere in the arguments (closes the glued
+        # `-mscripts.apply_quality_gates`, the long-option-value spacing trick,
+        # and the `-c "import runpy; runpy.run_module('scripts.apply_...')"` run).
+        for tok in leaf[1:]:
+            if LIFECYCLE_MODULE_TOKEN_RE.search(_sq(tok)):
+                return "python lifecycle module"
+        for i, tok in enumerate(leaf[1:], start=1):
+            # `-m <module>` runs the module by bare or scripts-prefixed name; the
+            # module value is the glued `-m` remainder or the next token.
+            if tok == "-m" and i + 1 < len(leaf):
+                val = _sq(leaf[i + 1])
+            elif tok.startswith("-m") and len(tok) > 2:
+                val = tok[2:]
+            else:
                 continue
-            break  # first non-flag token not after -m: a script path (.py-name branch)
+            m = LIFECYCLE_MODULE_RE.search(_sq(val))
+            if m:
+                return m.group(0)
     return ""
 
 

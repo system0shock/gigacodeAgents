@@ -141,6 +141,10 @@ $lifecycleFlagged = '{"tool_input":{"command":"python -B -m scripts.apply_qualit
 if ($lifecycleFlagged -notmatch '"decision":\s*"block"') {
   throw "git_guard did not block the human-only lifecycle tool via python -B -m"
 }
+$lifecycleGlued = '{"tool_input":{"command":"python -mscripts.apply_quality_gates --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycleGlued -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool via glued python -m"
+}
 $doctorAllow = '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py
 if ($doctorAllow -notmatch '"decision":\s*"allow"') {
   throw "git_guard blocked the read-only doctor"
