@@ -14,6 +14,12 @@ import subprocess
 import sys
 import tempfile
 
+# Force UTF-8 stdio so the suite is robust regardless of host locale (Windows
+# cp1251/cp1252 included); failure messages may quote Russian installer output.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8")
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALLER = os.path.join(REPO_ROOT, "scripts", "gigacode_install.py")
 PASSED = 0
@@ -39,6 +45,7 @@ def run_installer(args, env=None, cwd=None, stdin=None):
         input=stdin,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -197,7 +204,7 @@ def test_gitignore_idempotent(target):
         gi_after,
     )
     for line in ("__pycache__/", "*.pyc", ".gigacode/logs/"):
-        check(f".gitkeep {line!r} exactly once", lines_after.count(line) == 1, gi_after)
+        check(f".gitignore {line!r} exactly once", lines_after.count(line) == 1, gi_after)
 
 
 def test_update(fixture, target):
@@ -281,6 +288,51 @@ def test_confirmation_gate(fixture):
         shutil.rmtree(target, ignore_errors=True)
 
 
+def test_doctor_passthrough(fixture):
+    """doctor forwards ALL extra args (incl. --yes/--json) to the target script."""
+    env = {"GIGACODE_INSTALL_SOURCE": fixture}
+    target = tempfile.mkdtemp(prefix="gigacode-doctor-")
+    try:
+        doctor_script = os.path.join(target, "scripts", "gigacode_doctor.py")
+        os.makedirs(os.path.dirname(doctor_script), exist_ok=True)
+        with open(doctor_script, "w", encoding="utf-8") as fh:
+            fh.write("import sys\nprint('ARGS ' + ' '.join(sys.argv[1:]))\n")
+        rc, out, err = run_installer(
+            ["doctor", "dev-fixture", target, "--yes", "--json", "--fix"],
+            env=env,
+        )
+        check("doctor exit", rc == 0, f"rc={rc} stdout={out} err={err}")
+        check("doctor forwards --yes", "--yes" in out, out)
+        check("doctor forwards --json", "--json" in out, out)
+        check("doctor forwards --fix", "--fix" in out, out)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def test_stale_source(fixture):
+    """A manifest-listed source file that vanished -> house-style Russian error
+    naming the file and advising make-manifest (not a raw traceback)."""
+    env = {"GIGACODE_INSTALL_SOURCE": fixture}
+    stale_rel = "README.md"
+    stale_path = os.path.join(fixture, stale_rel)
+    check("stale source file exists pre-delete", os.path.isfile(stale_path))
+    os.remove(stale_path)
+    target = tempfile.mkdtemp(prefix="gigacode-stale-")
+    try:
+        shutil.rmtree(target)
+        os.makedirs(target)
+        rc, out, err = run_installer(
+            ["install", "dev-fixture", target, "--yes"], env=env
+        )
+        check("stale source refused (rc!=0)", rc != 0, f"rc={rc} stdout={out} err={err}")
+        combined = out + " " + err
+        check("stale source names the file", stale_rel in combined, combined)
+        check("stale source advises make-manifest", "make-manifest" in combined, combined)
+        check("stale source no raw traceback", "Traceback" not in combined, combined)
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def main():
     fixture = build_fixture()
     try:
@@ -294,6 +346,8 @@ def main():
         finally:
             shutil.rmtree(target, ignore_errors=True)
         test_confirmation_gate(fixture)
+        test_doctor_passthrough(fixture)
+        test_stale_source(fixture)
     finally:
         shutil.rmtree(fixture, ignore_errors=True)
     print(f"\nAll {PASSED} install checks passed")

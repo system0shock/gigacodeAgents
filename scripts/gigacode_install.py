@@ -28,6 +28,13 @@ import shutil
 import subprocess
 import sys
 
+# Force UTF-8 stdout/stderr so Russian user-facing output survives redirection
+# (pipes, subprocess capture) on hosts whose default codepage is not Cyrillic
+# (e.g. Windows cp1252). Plain utf-8, strict errors (no "replace").
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8")
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # User-owned relpaths (forward-slash, relative to module root): installed only
@@ -57,7 +64,6 @@ RUNTIME_KEEP_GITKEEP_DIRS = (
 GIGACODE_RUNTIME_PREFIXES = (
     ".gigacode/logs/",
     ".gigacode/tmp/",
-    ".gigacode/state/",
 )
 
 # Directory names pruned during the walk (never descended into).
@@ -217,34 +223,56 @@ def _copy_file(src, dst):
     shutil.copy2(src, dst)
 
 
+def _stale_source_error(rel):
+    """House-style error for a manifest-listed source file that has vanished."""
+    raise SystemExit(
+        f"файл источника отсутствует: {rel}\n"
+        "манифест устарел; регенерируйте его: "
+        "python scripts/gigacode_install.py make-manifest <module>"
+    )
+
+
+def _copy_source(src, dst, rel):
+    """Copy a source file into target; a missing source becomes a house-style
+    error (naming the file, advising make-manifest) instead of a raw
+    FileNotFoundError traceback."""
+    try:
+        _copy_file(src, dst)
+    except FileNotFoundError:
+        _stale_source_error(rel)
+
+
 def _install_file(source_root, target, rel, cls):
     """Place one file from source into target by class. Returns status string."""
     src = os.path.join(source_root, rel.replace("/", os.sep))
     dst = os.path.join(target, rel.replace("/", os.sep))
-    if cls == "user":
-        if os.path.exists(dst):
-            return "user-kept"
+    try:
+        if cls == "user":
+            if os.path.exists(dst):
+                return "user-kept"
+            _copy_file(src, dst)
+            return "user-new"
+        if cls == "merge":
+            with open(src, "r", encoding="utf-8") as fh:
+                source_content = fh.read()
+            if os.path.exists(dst):
+                with open(dst, "r", encoding="utf-8") as fh:
+                    target_content = fh.read()
+                merged = _merge_gitignore(source_content, target_content)
+                if merged != target_content:
+                    with open(dst, "w", encoding="utf-8") as fh:
+                        fh.write(merged)
+                    return "merge"
+                return "merge-unchanged"
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as fh:
+                fh.write(_merge_gitignore(source_content, ""))
+            return "merge"
+        # machine
         _copy_file(src, dst)
-        return "user-new"
-    if cls == "merge":
-        with open(src, "r", encoding="utf-8") as fh:
-            source_content = fh.read()
-        if os.path.exists(dst):
-            with open(dst, "r", encoding="utf-8") as fh:
-                target_content = fh.read()
-            merged = _merge_gitignore(source_content, target_content)
-            if merged != target_content:
-                with open(dst, "w", encoding="utf-8") as fh:
-                    fh.write(merged)
-                return "merge"
-            return "merge-unchanged"
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, "w", encoding="utf-8") as fh:
-            fh.write(_merge_gitignore(source_content, ""))
-        return "merge"
-    # machine
-    _copy_file(src, dst)
-    return "machine"
+        return "machine"
+    except FileNotFoundError:
+        _stale_source_error(rel)
 
 
 def _write_target_meta(source_root, source_manifest, target):
@@ -375,7 +403,7 @@ def update(module, target, yes):
                 user_kept += 1
             else:
                 src = os.path.join(source_root, rel.replace("/", os.sep))
-                _copy_file(src, dst)
+                _copy_source(src, dst, rel)
                 user_new.append(rel)
             continue
         if cls == "merge":
@@ -385,7 +413,7 @@ def update(module, target, yes):
         src = os.path.join(source_root, rel.replace("/", os.sep))
         dst = os.path.join(target, rel.replace("/", os.sep))
         if old_entry is None:
-            _copy_file(src, dst)
+            _copy_source(src, dst, rel)
             added.append(rel)
             continue
         old_sha = old_entry.get("sha256")
@@ -396,7 +424,7 @@ def update(module, target, yes):
             os.makedirs(os.path.dirname(backup_path), exist_ok=True)
             shutil.copy2(dst, backup_path)
             backed_up.append(rel)
-        _copy_file(src, dst)
+        _copy_source(src, dst, rel)
         if new_sha != old_sha:
             updated.append(rel)
     for rel in old_files:
@@ -454,6 +482,16 @@ def main(argv):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     cmd = argv[1]
+
+    if cmd == "doctor":
+        # doctor forwards ALL args after <target> to the target doctor script
+        # (including --yes/--json/etc.); _parse_flags would strip --yes, so
+        # bypass it and pass the raw remainder through.
+        if len(argv) < 4:
+            print("usage: doctor <module> <target> [args...]", file=sys.stderr)
+            return 2
+        return doctor(argv[2], argv[3], argv[4:])
+
     positional, yes = _parse_flags(argv[2:])
 
     if cmd == "make-manifest":
@@ -471,11 +509,6 @@ def main(argv):
             print("usage: update <module> <target> [--yes]", file=sys.stderr)
             return 2
         return update(positional[0], positional[1], yes)
-    if cmd == "doctor":
-        if len(positional) < 2:
-            print("usage: doctor <module> <target> [args...]", file=sys.stderr)
-            return 2
-        return doctor(positional[0], positional[1], positional[2:])
     print(f"неизвестная команда: {cmd}", file=sys.stderr)
     print(__doc__.strip(), file=sys.stderr)
     return 2
