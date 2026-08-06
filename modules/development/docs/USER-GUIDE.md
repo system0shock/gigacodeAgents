@@ -90,9 +90,19 @@ python scripts/build_module_map.py       # граф -> .gigacode/context/module-
 
 ### Шаг 2. Поставьте шаблон в репозиторий
 
-Перенесите содержимое `modules/development/` в корень проекта, не копируя
-временные каталоги (`.pytest_cache`, `__pycache__`). Существующие файлы вроде
-`.gitignore` объединяйте, а не перезаписывайте вслепую. В рабочем проекте нужны:
+Из корня монорепозитория установите модуль в целевой проект:
+
+```bash
+python scripts/gigacode_install.py install development <путь-к-проекту>
+```
+
+Инсталлятор спросит подтверждение (или передайте `--yes`). Он сам разбирает
+файлы модуля (machine / user / merge), кладёт их в целевой проект и пишет
+`.gigacode/manifest.json`: пользовательские файлы (`quality-gates.json`,
+`rules/code-style.md`, `rules/testing.md`, `rules/git-safety.md`,
+`.serena/project.yml`, `AGENTS.md`) устанавливаются только если их ещё нет,
+`.gitignore` объединяется без дублей, временные каталоги (`.pytest_cache`,
+`__pycache__`) не переносятся. В рабочем проекте нужны:
 
 ```text
 .gigacode/   настройки, хуки (роутер + гейты), скиллы, команды, агенты
@@ -105,7 +115,12 @@ AGENTS.md    сквозной контракт главной сессии
 .serena/     конфигурация Serena (опционально)
 ```
 
-После копирования адаптируйте под команду (детали — в `README.md`):
+> **Ручная установка (fallback).** Можно перенести содержимое
+> `modules/development/` в корень проекта вручную — что нужно, перечислено
+> выше. Инсталлятор делает то же самое автоматически и честнее: пишет манифест,
+> следит за пользовательскими файлами и не дублирует строки `.gitignore`.
+
+После установки адаптируйте под команду (детали — в `README.md`):
 - `rules/git-safety.md` — ваши защищённые ветки и пути;
 - `.serena/project.yml` — `project_name` и `ignored_paths`;
 - `.gigacode/quality-gates.json` — команды линта/сборки/тестов (см. [ниже](#настройка-под-ваш-стек)).
@@ -158,6 +173,22 @@ python .gigacode/hooks/gates/test_preflight.py --suite --all
 
 ### Шаг 4. Проверьте установку
 
+Сначала прогоните диагностику установки — командой `/flow-v3-doctor` в сессии
+или скриптом в терминале из корня целевого проекта:
+
+```bash
+python scripts/gigacode_doctor.py            # человекочитаемый вывод
+python scripts/gigacode_doctor.py --json     # машинный вывод
+```
+
+Доктор — read-only проверка (ничего не пишет) и выдаёт два вердикта:
+`installation: HEALTHY|BROKEN` (файлы на месте и совпадают с манифестом) и
+`workflow: READY|NOT-READY` (конфигурация quality gates пригодна для работы).
+Полный прогон `--full` дополнительно запускает smoke-проверку — это эквивалент
+полной проверки ниже.
+
+Smoke-проверки можно выполнить и отдельно:
+
 ```powershell
 .\scripts\smoke-check.ps1      # Windows
 ```
@@ -197,11 +228,34 @@ Smoke-проверки оффлайн: не требуют GigaCode, MCP-сер�
 |---|---|---|
 | `/develop-feature "<описание>"` | фичи и техулучшения | `plan-only` (по умолчанию) · `implement` |
 | `/fix-bug "<симптом>"` | дефекты и регрессии | `plan-only` · `implement` |
+| `/flow-v3-doctor` | диагностика установки (health + workflow) | in-session |
+| `/flow-v3-setup-gates` | интервью и черновик `quality-gates.proposed.json` | in-session |
+| `/flow-v3-apply-gates` | применение черновика человеком | human (второй терминал) |
 
 Обе используют скилл `development-flow`. Можно и просто описать задачу обычным
 запросом — скилл подхватит её сам. `plan-only` — анализ и план без изменения
 кода; `implement` — план, git-safety проверки, точечные правки, проверка
 поведения и подготовка PR-заметок.
+
+Команды `/flow-v3-*` — жизненный цикл установки модуля:
+
+- `/flow-v3-doctor` — машинная диагностика (см. Шаг 4): выводит вердикты
+  `installation: HEALTHY|BROKEN` и `workflow: READY|NOT-READY`.
+- `/flow-v3-setup-gates` — агент интервьюирует вас о стеке и черновит
+  `quality-gates.proposed.json` в корне проекта, затем останавливается.
+- `/flow-v3-apply-gates` — человек применяет черновик. Агент запустить его не
+  может (`git_guard` блокирует `apply_quality_gates.py`), поэтому выполните во
+  **втором терминале**:
+
+  ```bash
+  python scripts/apply_quality_gates.py --confirm
+  ```
+
+  Скрипт требует явный `--confirm`, валидирует структуру профиля, печатает diff
+  против текущего `.gigacode/quality-gates.json`, бэкапит его в
+  `.gigacode/tmp/quality-gates.backup.json`, прогоняет тестовый preflight
+  dry-run и при его неудаче откатывает изменение. После применения не забудьте
+  перегенерировать baseline целостности: `python .gigacode/hooks/integrity.py generate`.
 
 ### Слой контроля: роутер + гейты
 

@@ -1,7 +1,7 @@
 {
   "module": "development",
   "version": "0.1.0",
-  "generated": "2026-08-06T19:04:50Z",
+  "generated": "2026-08-06T19:14:15Z",
   "files": {
     ".gigacode/agents/coder.md": {
       "sha256": "41b73089ed1ca3446e4fb98895784199c60f02f57cdbe0d39194c952fb23c485",
@@ -236,7 +236,7 @@
       "class": "machine"
     },
     "docs/USER-GUIDE.md": {
-      "sha256": "9f98d675942103a82a83ca065bc0d1ff7343827a0c99159b7a7fe7d46695174d",
+      "sha256": "0bda512aefb960e03bae68e1b2625aa4a84e45c364f0dd014d3c6c28a2234c2b",
       "class": "machine"
     },
     "docs/development/.gitkeep": {

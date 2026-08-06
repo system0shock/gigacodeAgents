@@ -107,6 +107,7 @@ def main(argv):
               file=sys.stderr)
         for p in problems:
             print(f"  - {p}", file=sys.stderr)
+        print("схема профиля: docs/quality-gates.md", file=sys.stderr)
         return 1
 
     qg_path = _abspath(QG_REL)

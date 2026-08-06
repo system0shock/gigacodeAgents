@@ -25,12 +25,27 @@ npm install -g @fission-ai/openspec@1.4.1
 
 ## 2. Разработка (dev-flow) — в `modules/development/`
 
-Для установки в свежий проект перенесите содержимое `modules/development/` в
-его корень, включая `AGENTS.md` и `docs/`; существующий `.gitignore` объедините.
-Поставляемый `quality-gates.json` — демонстрационный Gradle-профиль. До первой
-задачи настройте `test.command`, `test.single_command`, `test_globs`, а для
-монорепозитория — `test.reactor.modules`. Следующие команды выполняйте из
-корня целевого проекта:
+Для установки в свежий проект выполните из корня монорепозитория:
+
+```bash
+python scripts/gigacode_install.py install development <путь-к-проекту>
+```
+
+Инсталлятор спросит подтверждение (или передайте `--yes`). Он сам разбирает
+файлы модуля (machine / user / merge), кладёт их в целевой проект и пишет
+`.gigacode/manifest.json`; пользовательские файлы (`quality-gates.json`,
+`rules/code-style.md`, `rules/testing.md`, `rules/git-safety.md`,
+`.serena/project.yml`, `AGENTS.md`) устанавливаются только если их ещё нет, а
+`.gitignore` объединяется без дублей. Поставляемый `quality-gates.json` —
+демонстрационный Gradle-профиль. До первой задачи настройте `test.command`,
+`test.single_command`, `test_globs`, а для монорепозитория —
+`test.reactor.modules`.
+
+Обновление установленного модуля — `python scripts/gigacode_install.py update
+development <target>`, проверка установки — `python scripts/gigacode_install.py
+doctor development <target>`.
+
+Следующие команды выполняйте из корня целевого проекта:
 
 ```bash
 python .gigacode/hooks/gates/test_preflight.py --suite --all --dry-run
@@ -38,6 +53,9 @@ python .gigacode/hooks/gates/test_preflight.py --suite --all
 ```
 
 Подробности и reactor-пример: [quality-gates.md](modules/development/docs/quality-gates.md).
+
+Smoke-проверка запускается автоматически в конце установки; вручную её можно
+выполнить так:
 
 Windows:
 
@@ -134,6 +152,15 @@ python .gigacode/hooks/projection.py --slug card # только одна зад�
 в `settings.json` и не влияют на решения гейтов.
 
 ## 4. Аналитика (reverse-analysis) — в `modules/analytics/`
+
+Для установки в свежий проект выполните из корня монорепозитория:
+
+```bash
+python scripts/gigacode_install.py install analytics <путь-к-проекту>
+```
+
+Обновление — `python scripts/gigacode_install.py update analytics <target>`,
+проверка — `python scripts/gigacode_install.py doctor analytics <target>`.
 
 Windows:
 

@@ -37,11 +37,11 @@ JSON_CONFIGS = [
     ".gigacode/hooks/router.config.json",
     ".gigacode/quality-gates.json",
 ]
-# Analytics ships no docs/quality-gates.md schema doc (its shape —
+# Analytics ships a docs/quality-gates.md schema doc (its shape —
 # final_validators + openspec_validate — differs from the development module's
-# lint/build/test shape), so the structural-fail remediation carries no doc
-# pointer (a broken reference would be worse than none).
-QG_SCHEMA_REM = "исправьте структуру .gigacode/quality-gates.json"
+# lint/build/test shape), so the structural-fail remediation points at it.
+QG_SCHEMA_REM = ("исправьте структуру .gigacode/quality-gates.json "
+                 "(схема: docs/quality-gates.md)")
 
 
 def _sha256(path):

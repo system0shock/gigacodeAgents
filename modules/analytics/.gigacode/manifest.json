@@ -1,7 +1,7 @@
 {
   "module": "analytics",
   "version": "0.1.0",
-  "generated": "2026-08-06T19:04:50Z",
+  "generated": "2026-08-06T19:11:03Z",
   "files": {
     ".gigacode/agents/code-mapping.md": {
       "sha256": "f605c10a11a4442b5cf17c5bdbbb3647b1f09ebf9f808d902a2ed0391f762c72",
@@ -112,7 +112,7 @@
       "class": "user"
     },
     "README.md": {
-      "sha256": "8a96c66d45d032652f6702778eda76c8a545b925149cea3dc42236cc92ccccb2",
+      "sha256": "8fd36cc28b82efa063b04a546e35785956eaed16c0b666944794aa9237d04101",
       "class": "machine"
     },
     "VERSION": {
@@ -199,6 +199,10 @@
       "sha256": "549000f1d795932eb9c01e69e4f0e50e14d9e710ff5ffa2b6d2e667e40207345",
       "class": "machine"
     },
+    "docs/quality-gates.md": {
+      "sha256": "80ff3ae85e409b473d600e7f50d35c31a1441b9b8c45f4a6106a17b760a34a65",
+      "class": "machine"
+    },
     "docs/serena-qwen-acceptance.md": {
       "sha256": "6877e1c19d2467bef6da327d799f18909e94667748ef21381329abc162dafa5c",
       "class": "machine"
@@ -232,7 +236,7 @@
       "class": "machine"
     },
     "scripts/apply_quality_gates.py": {
-      "sha256": "69b67e8486e7324c862a579df44c231a066074c33b2565215b2a9d1b16c576e6",
+      "sha256": "3079a9eddf9f20d46e18db60017553a274e91336861982e7d07a210c0c17a817",
       "class": "machine"
     },
     "scripts/build_module_map.py": {
@@ -244,7 +248,7 @@
       "class": "machine"
     },
     "scripts/gigacode_doctor.py": {
-      "sha256": "cf584ab71f6b625fd668f743dbff6c6e14ecef61c54d0304c92f150ffb4f8fdc",
+      "sha256": "bf6e861dcd5fe661a59bf43fe6c5cef2b60d7bc588fdeef669bcf973c5e81b49",
       "class": "machine"
     },
     "scripts/smoke-check.ps1": {

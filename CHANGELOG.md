@@ -5,6 +5,29 @@
 интеграционную ветку. Ветка `unstable` — пре-релизная: изменения ниже до
 пометки «stable» могут уточняться.
 
+## 2026-08-06 — Lifecycle: install/update/doctor и команды /flow-v3-*
+
+- **Инсталлятор с версионными манифестами.** `scripts/gigacode_install.py`
+  (подкоманды `make-manifest | install | update | doctor`) заменяет ручное
+  копирование модулей: разбирает файлы (machine/user/merge), пишет
+  `.gigacode/manifest.json`, версии `modules/*/VERSION = 0.1.0`; щадит
+  пользовательские файлы и объединяет `.gitignore` без дублей; в конце установки
+  сам гоняет smoke-check.
+- **Read-only доктор.** `scripts/gigacode_doctor.py` (per module) без записи
+  проверяет установку и готовность и выводит два вердикта:
+  `installation: HEALTHY|BROKEN` и `workflow: READY|NOT-READY`; есть `--json`
+  и `--full`.
+- **`apply_quality_gates.py`** — человек применяет черновик профиля
+  `quality-gates.proposed.json`: требует явный `--confirm`, валидирует структуру,
+  печатает diff, бэкапит в `.gigacode/tmp/quality-gates.backup.json`;
+  development дополнительно прогоняет preflight dry-run с откатом при неудаче.
+- **Команды `/flow-v3-*`** (per module): `/flow-v3-doctor`,
+  `/flow-v3-setup-gates`, `/flow-v3-apply-gates`.
+- **`git_guard` блокирует lifecycle-скрипты** для агента
+  (`apply_quality_gates.py`, `gigacode_install.py`, в т.ч. `-m`/обёртки);
+  принятые остаточные риски — новым MINOR-пунктом в
+  `docs/enforcement-limitations.md`.
+
 ## 2026-07-09/15 — Module/env-aware тесты и пользовательский bootstrap
 
 - `gate_verdict` выбирает тесты по затронутым reactor-модулям и сохраняет
