@@ -57,6 +57,8 @@ def _read_json(path):
 def _validate(proposed):
     """Return a list of Russian problem strings (empty == structure valid)."""
     problems = []
+    if not isinstance(proposed, dict):
+        return ["корень proposed-файла не объект"]
     for sect in ("lint", "build", "test"):
         sec = proposed.get(sect)
         if not isinstance(sec, dict):
@@ -136,18 +138,28 @@ def main(argv):
 
     backup_path = _abspath(BACKUP_REL)
     os.makedirs(os.path.dirname(backup_path), exist_ok=True)
-    if os.path.isfile(qg_path):
+    had_previous = os.path.isfile(qg_path)
+    if had_previous:
         shutil.copy2(qg_path, backup_path)
     with open(qg_path, "w", encoding="utf-8") as fh:
         fh.write(proposed_text)
 
     ok, tail = _preflight()
     if not ok:
-        if os.path.isfile(qg_path):
+        if had_previous:
             shutil.copy2(backup_path, qg_path)
-        print("ошибка: предварительная проверка тестов (preflight) провалилась; "
-              "применение отменено, предыдущий профиль восстановлен.",
-              file=sys.stderr)
+            print("ошибка: предварительная проверка тестов (preflight) провалилась; "
+                  "применение отменено, предыдущий профиль восстановлен.",
+                  file=sys.stderr)
+        else:
+            # No previous profile: no backup was written, so "restore" means
+            # deleting the file this run just created (copy2 of a nonexistent
+            # backup would raise FileNotFoundError and leave it applied).
+            if os.path.isfile(qg_path):
+                os.remove(qg_path)
+            print("ошибка: предварительная проверка тестов (preflight) провалилась; "
+                  "применение отменено (профиль ранее отсутствовал, созданный файл "
+                  "удалён).", file=sys.stderr)
         print(tail, file=sys.stderr)
         return 1
 

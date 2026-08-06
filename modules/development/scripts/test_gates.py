@@ -1154,13 +1154,23 @@ def test_git_guard_lifecycle():
           gate.run({"tool_input": {"command": "bash -c \"python scripts/gigacode_install.py update development /tmp/x\""}})["decision"] == "block")
     check("ggl_install_doctor_block",
           gate.run({"tool_input": {"command": "python scripts/gigacode_install.py doctor development /tmp/x"}})["decision"] == "block")
-    # read-only doctor + module-map stay agent-runnable
+    # `python -m` runs the identical module via the namespace path (no .py
+    # suffix) — must be blocked just like the basename forms.
+    check("ggl_apply_mod_block",
+          gate.run({"tool_input": {"command": "python -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_install_mod_block",
+          gate.run({"tool_input": {"command": "python -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_apply_mod_py3_block",
+          gate.run({"tool_input": {"command": "python3 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # read-only doctor + module-map stay agent-runnable (incl. the -m form)
     check("ggl_doctor_allow",
           gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py"}})["decision"] == "allow")
     check("ggl_doctor_json_allow",
           gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py --json"}})["decision"] == "allow")
     check("ggl_module_map_allow",
           gate.run({"tool_input": {"command": "python scripts/build_module_map.py"}})["decision"] == "allow")
+    check("ggl_module_map_mod_allow",
+          gate.run({"tool_input": {"command": "python -m scripts.build_module_map"}})["decision"] == "allow")
 
 
 def main():

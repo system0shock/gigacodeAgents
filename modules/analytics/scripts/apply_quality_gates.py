@@ -51,6 +51,8 @@ def _read_json(path):
 def _validate(proposed):
     """Return a list of Russian problem strings (empty == structure valid)."""
     problems = []
+    if not isinstance(proposed, dict):
+        return ["корень proposed-файла не объект"]
     fv = proposed.get("final_validators")
     if not isinstance(fv, list):
         problems.append("final_validators: должен быть списком")

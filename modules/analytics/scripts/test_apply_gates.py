@@ -163,9 +163,29 @@ def test_diff_mentions_change():
         shutil.rmtree(fix, ignore_errors=True)
 
 
+def test_non_dict_proposed_root():
+    """A proposed root that is NOT an object (`[]`, `"x"`, 42) must fail
+    validation cleanly (exit 1, no traceback), leaving the target untouched."""
+    for raw in (b"[]", b'"x"', b"42"):
+        fix = build_fixture()
+        try:
+            _write(fix, "quality-gates.proposed.json", raw)
+            rc, out, err = run_apply(fix, "--confirm")
+            check("non-dict-root exit 1", rc == 1,
+                  f"rc={rc} out={out} err={err}")
+            check("non-dict-root no traceback",
+                  "Traceback" not in (out + err), out + err)
+            check("non-dict-root names root", "корень" in (out + err), out + err)
+            check("non-dict-root untouched", read_qg(fix) == QG_CURRENT,
+                  read_qg(fix))
+        finally:
+            shutil.rmtree(fix, ignore_errors=True)
+
+
 def main():
     for fn in (test_apply_valid, test_missing_confirm, test_absent_proposed,
-               test_invalid_schema, test_diff_mentions_change):
+               test_invalid_schema, test_non_dict_proposed_root,
+               test_diff_mentions_change):
         fn()
     print(f"\nAll {PASSED} apply-gates checks passed")
     return 0

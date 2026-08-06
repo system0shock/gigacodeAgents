@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Hermetic tests for modules/development/scripts/apply_quality_gates.py. Run
 from the repo root:
     python modules/development/scripts/test_apply_gates.py
@@ -170,6 +170,48 @@ def test_preflight_failure_restores():
         shutil.rmtree(fix, ignore_errors=True)
 
 
+def test_preflight_failure_no_previous():
+    """A failing preflight when NO quality-gates.json existed before the apply:
+    no backup was written, so restore means DELETE the just-written file — not a
+    crash on copy2 of a nonexistent backup. Exit 1, no traceback, file gone."""
+    fix = build_fixture()
+    try:
+        os.remove(os.path.join(fix, ".gigacode", "quality-gates.json"))
+        _write(fix, ".gigacode/hooks/gates/test_preflight.py",
+               "import sys\nsys.exit(1)\n")
+        rc, out, err = run_apply(fix, "--confirm")
+        check("preflight-no-prev exit 1", rc == 1,
+              f"rc={rc} out={out} err={err}")
+        check("preflight-no-prev no traceback",
+              "Traceback" not in (out + err), out + err)
+        check("preflight-no-prev qg absent",
+              not os.path.isfile(os.path.join(fix, ".gigacode",
+                                              "quality-gates.json")),
+              "quality-gates.json should have been removed on restore")
+    finally:
+        shutil.rmtree(fix, ignore_errors=True)
+
+
+def test_non_dict_proposed_root():
+    """A proposed root that is NOT an object (`[]`, `"x"`, 42) must fail
+    validation cleanly (exit 1, no traceback), leaving the target untouched."""
+    for raw in (b"[]", b'"x"', b"42"):
+        fix = build_fixture()
+        try:
+            _write(fix, "quality-gates.proposed.json", raw)
+            rc, out, err = run_apply(fix, "--confirm",
+                                     env={"GIGACODE_APPLY_SKIP_PREFLIGHT": "1"})
+            check("non-dict-root exit 1", rc == 1,
+                  f"rc={rc} out={out} err={err}")
+            check("non-dict-root no traceback",
+                  "Traceback" not in (out + err), out + err)
+            check("non-dict-root names root", "корень" in (out + err), out + err)
+            check("non-dict-root untouched", read_qg(fix) == QG_CURRENT,
+                  read_qg(fix))
+        finally:
+            shutil.rmtree(fix, ignore_errors=True)
+
+
 def test_diff_mentions_change():
     fix = build_fixture()
     try:
@@ -186,6 +228,7 @@ def test_diff_mentions_change():
 def main():
     for fn in (test_apply_valid, test_missing_confirm, test_absent_proposed,
                test_invalid_schema, test_preflight_failure_restores,
+               test_preflight_failure_no_previous, test_non_dict_proposed_root,
                test_diff_mentions_change):
         fn()
     print(f"\nAll {PASSED} apply-gates checks passed")

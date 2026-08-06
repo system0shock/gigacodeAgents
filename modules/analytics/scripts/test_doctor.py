@@ -300,19 +300,20 @@ def test_malformed_qg_root():
     for raw in (b"[]", b'"x"', b"42"):
         fix = build_fixture()
         try:
+            lab = raw.decode()
             _write(fix, ".gigacode/quality-gates.json", raw)
             rc, out, err = run_doctor(fix, "--json")
-            check("malformed-root exit 1", rc == 1,
-                  f"rc={rc} stdout={out} err={err}")
-            check("malformed-root no traceback",
+            check(f"malformed-root[{lab}] exit 1", rc == 1,
+                  f"raw={raw!r} rc={rc} stdout={out} err={err}")
+            check(f"malformed-root[{lab}] no traceback",
                   "Traceback" not in (out + err), out + err)
             report = json.loads(out)
-            check("malformed-root workflow not ready",
+            check(f"malformed-root[{lab}] workflow not ready",
                   report["workflow"]["ready"] is False, report)
             hits = [c for c in report["workflow"]["checks"]
                     if c["status"] == "fail" and "корень" in c["name"]]
-            check("malformed-root names root", len(hits) == 1, hits)
-            check("malformed-root schema remediation",
+            check(f"malformed-root[{lab}] names root", len(hits) == 1, hits)
+            check(f"malformed-root[{lab}] schema remediation",
                   all("структуру" in c["remediation"] for c in hits), hits)
         finally:
             shutil.rmtree(fix, ignore_errors=True)

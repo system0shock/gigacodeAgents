@@ -96,6 +96,19 @@ OPENSPEC_TRUTH_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGN
 LIFECYCLE_SCRIPT_RE = re.compile(
     r"(?:apply_quality_gates|gigacode_install)\.py(?![A-Za-z0-9_.-])",
     re.IGNORECASE)
+# `python -m scripts.apply_quality_gates` runs the identical module via the
+# namespace-package path (no .py suffix), so the .py-suffixed basename regex
+# above is dodged. Match the dotted `-m` module name too: an optional
+# `scripts.`/`scripts/`/`scripts\` prefix then the lifecycle module, with the
+# same word-boundary style + IGNORECASE as the basename regex. build_module_map
+# / gigacode_doctor / the module's own test_*.py modules are NOT matches.
+LIFECYCLE_MODULE_RE = re.compile(
+    r"(?:scripts[./\\])?(?:apply_quality_gates|gigacode_install)"
+    r"(?![A-Za-z0-9_.-])", re.IGNORECASE)
+# Python interpreter basenames (as _prog lowercases + .exe-strips them) that
+# can run a module via `-m`; pythonw is deliberately excluded (no console, not
+# used in the agent flow here).
+PYTHON_PROGS = {"python", "python3", "python2", "py"}
 
 # Wrappers that prefix another command (the real command is their tail).
 # `command`/`exec`/`builtin` run their argument as a program, so they are
@@ -914,9 +927,20 @@ def _self_protect_catch_all(prog, leaf):
 
 
 def _lifecycle_script(leaf):
-    """Return the human-only lifecycle script basename a leaf invokes, or ''."""
+    """Return the human-only lifecycle script a leaf invokes — the basename
+    (`apply_quality_gates.py`) or, for `python -m scripts.apply_quality_gates`,
+    the dotted module name. '' when the leaf is not a lifecycle tool."""
     for tok in leaf:
         m = LIFECYCLE_SCRIPT_RE.search(_sq(tok).replace("\\", "/"))
+        if m:
+            return m.group(0)
+    # `python -m` executes the same module through the namespace-package path
+    # (no `.py` suffix), so the basename scan above misses it. Only when the
+    # program is a python interpreter and the `-m` flag is present, match the
+    # module name right after it against the dotted-module regex.
+    if (len(leaf) > 2 and _prog(leaf[0]) in PYTHON_PROGS
+            and leaf[1] == "-m"):
+        m = LIFECYCLE_MODULE_RE.search(_sq(leaf[2]))
         if m:
             return m.group(0)
     return ""
