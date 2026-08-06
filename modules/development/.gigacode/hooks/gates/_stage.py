@@ -276,20 +276,52 @@ def in_flow_tree(path):
     return bool(DEV_SLUG_RE.search(path) or OSX_SLUG_RE.search(path))
 
 
+def _active_slug(rx, path):
+    """Map one flow-path regex to its task slug. Underscore-prefixed
+    docs/development directories are reserved storage (for example _paused),
+    not tasks. OpenSpec names keep their existing behavior."""
+    match = rx.search(path)
+    if not match:
+        return ""
+    slug = match.group(1)
+    if rx is DEV_SLUG_RE and slug.startswith("_"):
+        return ""
+    return slug
+
+
+def slugs_in_paths(paths):
+    """Slugs named by dirty paths under docs/development/<slug>/ or
+    openspec/changes/<slug>/ (matched anywhere in the path)."""
+    slugs = set()
+    for p in paths:
+        norm_p = p.replace("\\", "/")
+        for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
+            slug = _active_slug(rx, norm_p)
+            if slug:
+                slugs.add(slug)
+    return slugs
+
+
 def active_slugs():
     """Slugs with an uncommitted change under docs/development/<slug>/ or
     openspec/changes/<slug>/ — the CURRENT task(s). THE shared definition of
     task activity (gate_stage_order Stop-invariant AND gate_scope_guard arming
     use it; same boundary, no drift). Calls git via _lib.git_changed_paths —
     NEVER call from projection/observer paths (read-only contract)."""
-    slugs = set()
-    for p in _lib.git_changed_paths():
-        norm_p = p.replace("\\", "/")
-        for rx in (DEV_SLUG_RE, OSX_SLUG_RE):
-            m = rx.search(norm_p)
-            if m:
-                slugs.add(m.group(1))
-    return slugs
+    return slugs_in_paths(_lib.git_changed_paths())
+
+
+def session_active_slugs(session_id):
+    """active_slugs() scoped to THIS session (dirty-tree deadlock fix,
+    2026-08-05): a slug counts only when a path under its tree is attributable
+    to the session (_lib.session_filter — new dirt, or pre-existing dirt the
+    session modified). Pre-existing untouched artifacts of other/stale tasks
+    are foreign and must not engage the Stop gates. No baseline ->
+    active_slugs() (fail-safe: today's behavior)."""
+    if _lib.load_tree_baseline(session_id) is None:
+        return active_slugs()
+    return slugs_in_paths(
+        _lib.session_filter(_lib.git_changed_paths(), session_id))
 
 
 def stage_applies(st, slug):

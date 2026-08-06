@@ -332,7 +332,7 @@ def test_verdict_empty_command():
         write_qg(fix, {"test": {"command": ""}})
         os.makedirs(os.path.join(fix, "docs", "development", "demo"))
         write_change(fix, "demo", complete=True)
-        gate._active_slugs = lambda: ["demo"]
+        gate._active_slugs = lambda session_id="": ["demo"]
         gate.compute_risk = lambda slug, event: {}
         result = gate.run({"hook_event_name": "Stop"})
         check("verdict_empty_cmd_allow", result["decision"] == "allow", result)
@@ -350,7 +350,7 @@ def test_verdict_empty_command_no_change():
     with fixture_root() as fix:
         write_qg(fix, {"test": {"command": ""}})
         os.makedirs(os.path.join(fix, "docs", "development", "demo"))
-        gate._active_slugs = lambda: ["demo"]
+        gate._active_slugs = lambda session_id="": ["demo"]
         gate.run({"hook_event_name": "Stop"})
         vpath = os.path.join(fix, "docs", "development", "demo", "verdict.json")
         check("verdict_empty_cmd_pre_plan_silent", not os.path.isfile(vpath), vpath)

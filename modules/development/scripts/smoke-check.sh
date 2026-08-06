@@ -39,6 +39,7 @@ required=(
   "scripts/build_module_map.py"
   "scripts/test_module_map.py"
   "scripts/test_stage_order.py"
+  "scripts/test_tree_baseline.py"
   "scripts/test_quality_gates.py"
   "scripts/test_verdict.py"
   "scripts/test_scope_guard.py"
@@ -176,6 +177,7 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_gates.py
 "$python_cmd" scripts/test_prompt_consistency.py
 "$python_cmd" scripts/test_stage_order.py
+"$python_cmd" scripts/test_tree_baseline.py
 "$python_cmd" scripts/test_bug_flow.py
 "$python_cmd" scripts/test_quality_gates.py
 "$python_cmd" scripts/test_verdict.py

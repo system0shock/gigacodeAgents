@@ -371,13 +371,41 @@ def git_env():
     return env
 
 
-def git_changed_paths():
-    """Tracked+untracked changed paths (forward-slash, repo-relative), or [].
+_TOPLEVEL_CACHE = {}
 
-    Stop gates derive their trigger from the real working tree here instead of
-    the agent's final message, which is attacker-controlled and was the root of
-    the red-team "flow theater" bypass: omitting a path from the message used to
-    silently unlock every Stop guarantee.
+
+def _git_toplevel():
+    """Cached `git rev-parse --show-toplevel` for root() (normalized path), or
+    '' when root() is not inside a git repo. Cached per root() value because
+    tests re-point GIGACODE_ROOT within one process."""
+    base = root()
+    if base in _TOPLEVEL_CACHE:
+        return _TOPLEVEL_CACHE[base]
+    toplevel = ""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=base, env=git_env(), text=True, encoding="utf-8",
+            errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=10)
+        if proc.returncode == 0:
+            toplevel = os.path.normpath(proc.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    _TOPLEVEL_CACHE[base] = toplevel
+    return toplevel
+
+
+def git_status_entries():
+    """[(xy, path)] for every dirty working-tree entry (tracked changes AND
+    untracked; porcelain v1 status chars), or [] on any git trouble.
+
+    Paths are returned RELATIVE TO root(), not to the git toplevel: porcelain
+    paths are toplevel-relative, and in a monorepo (module root nested under
+    the repo root) that desyncs every path-based consumer (baseline hashing,
+    scope_globs, the docs/development prefix checks). Entries outside root()
+    belong to other modules and are dropped. root() == toplevel (the normal
+    standalone deployment) keeps today's paths unchanged.
 
     core.quotepath=false keeps non-ASCII bytes (e.g. Cyrillic filenames) literal
     instead of octal-escaping them inside quotes, so the returned paths are
@@ -401,15 +429,46 @@ def git_changed_paths():
                      "git status rc=%d%s" % (proc.returncode,
                                              (": " + detail) if detail else ""))
         return []
-    paths = []
+    # Rebase toplevel-relative porcelain paths onto root() (monorepo support).
+    prefix = ""
+    toplevel = _git_toplevel()
+    if toplevel:
+        base = os.path.normpath(os.path.realpath(root()))
+        top = os.path.normpath(os.path.realpath(toplevel))
+        nb = os.path.normcase(base)
+        nt = os.path.normcase(top)
+        if nb != nt:
+            if nb.startswith(nt + os.sep):
+                prefix = os.path.relpath(base, top).replace(os.sep, "/") + "/"
+            else:  # unreachable in practice: toplevel was found from cwd=root()
+                journal_skip("git_changed_paths", "root() outside git toplevel")
+                return []
+    out = []
     for line in proc.stdout.splitlines():
         # porcelain v1: 2 status chars + 1 space, then the path
+        xy = line[:2]
         entry = line[3:].strip().strip('"')
         if " -> " in entry:  # rename: keep the destination
             entry = entry.split(" -> ", 1)[1].strip().strip('"')
-        if entry:
-            paths.append(entry.replace("\\", "/"))
-    return paths
+        if not entry:
+            continue
+        entry = entry.replace("\\", "/")
+        if prefix:
+            if not entry.startswith(prefix):
+                continue  # outside this module's root: another module's business
+            entry = entry[len(prefix):]
+        out.append((xy, entry))
+    return out
+
+
+def git_changed_paths():
+    """Tracked+untracked changed paths (forward-slash, repo-relative), or [].
+
+    Stop gates derive their trigger from the real working tree here instead of
+    the agent's final message, which is attacker-controlled and was the root of
+    the red-team "flow theater" bypass: omitting a path from the message used to
+    silently unlock every Stop guarantee."""
+    return [path for _xy, path in git_status_entries()]
 
 
 # Production-code suffixes whose change should engage the development flow.
@@ -427,24 +486,171 @@ CODE_SUFFIXES = (
 )
 
 
-def changed_code_files():
-    """Changed production-code files: code suffix, outside openspec/ docs/
-    .gigacode/ (those are spec/doc/enforcement edits, not shipped product code)."""
-    return [p for p in git_changed_paths()
-            if p.endswith(CODE_SUFFIXES)
-            and not p.startswith(("openspec/", "docs/", ".gigacode/"))]
+def flow_tree_path(p):
+    """True when p lies inside a flow/spec/enforcement tree at ANY depth. The
+    start-anchored prefixes alone let nested flow copies (.acceptance-*/.gigacode/**,
+    bugflow-test-*/openspec/**) count as production code and inflate the Stop
+    triggers (2026-08-05 incident: 3531 'changed' files)."""
+    if p.startswith(("openspec/", "docs/", ".gigacode/")):
+        return True
+    return "/.gigacode/" in p or "/openspec/" in p or "/docs/development/" in p
 
 
-def code_tree():
-    """{repo-rel path: sha256|"absent"} over changed_code_files(). The verdict
+def changed_code_files(paths=None):
+    """Changed production-code files: code suffix, outside the flow/spec/
+    enforcement trees (those are spec/doc/enforcement edits, not shipped product
+    code). paths=None -> the full dirty set (git_changed_paths()); an explicit
+    list scopes the filter (e.g. session_filter's result)."""
+    source = git_changed_paths() if paths is None else paths
+    return [p for p in source
+            if p.endswith(CODE_SUFFIXES) and not flow_tree_path(p)]
+
+
+def code_tree(paths=None):
+    """{repo-rel path: sha256|"absent"} over changed_code_files() — or over the
+    given path list (verdicts pass the SESSION delta so a verdict binds only the
+    code THIS session changed; foreign dirt cannot stale a verdict). The verdict
     stores this map; the verdict_pass predicate re-hashes the STORED paths only
     (pure file reads, no git) so projection/observer stay read-only. Residual:
     a file changed after the verdict that was not in the map escapes the
     predicate until the next Stop re-produces the verdict."""
     tree = {}
-    for p in changed_code_files():
+    source = changed_code_files() if paths is None else paths
+    for p in source:
         tree[p] = file_sha256(os.path.join(root(), *p.split("/"))) or "absent"
     return tree
+
+
+def journal_note(gate, reason):
+    """Append an informational record (kind: note) to the decisions journal —
+    advisories/diagnostics that must be visible but never change a decision."""
+    path = os.path.join(root(), ".gigacode", "logs", "decisions.jsonl")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(
+                {"kind": "note", "gate": gate, "reason": reason,
+                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
+                ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # journaling must never change a decision
+
+
+def baseline_path(session_id):
+    """Machine-owned path of the session's tree baseline. Lives under
+    .gigacode/state/ — git_guard-protected from the agent, gitignored, and
+    excluded from the integrity manifest (changes every session by design)."""
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_"
+                   for ch in str(session_id))[:80]
+    return os.path.join(root(), ".gigacode", "state",
+                        "tree-baseline-" + safe + ".json")
+
+
+def _invalidate_tree_baseline(target):
+    """Best-effort invalidation of a session baseline. Removing the file is
+    preferred; if that fails, clobber its payload so load_tree_baseline()
+    rejects it instead of trusting an older snapshot."""
+    try:
+        os.remove(target)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    try:
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+    except OSError:
+        pass
+
+
+def write_tree_baseline(session_id):
+    """Snapshot the dirty tree BEFORE the session's first agent action:
+    path -> sha256, or None only when the path is genuinely absent (for
+    example, a tracked deletion). An existing path that cannot be hashed
+    invalidates the whole snapshot so Stop falls back to full-tree
+    enforcement. Written only by gate_tree_baseline at SessionStart."""
+    if not session_id or str(session_id) == "default":
+        return
+    target = baseline_path(session_id)
+    tree = {}
+    for path in git_changed_paths():
+        full_path = os.path.join(root(), *path.split("/"))
+        digest = file_sha256(full_path)
+        if digest is None and os.path.lexists(full_path):
+            _invalidate_tree_baseline(target)
+            return
+        tree[path] = digest
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                       "tree": tree}, handle, ensure_ascii=False)
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+def load_tree_baseline(session_id):
+    """{path: sha256|None} baseline of the session, or None when absent,
+    unreadable, or session_id empty/'default' — callers then fall back to
+    full-tree enforcement (fail-safe: never LESS governed than today)."""
+    if not session_id or str(session_id) == "default":
+        return None
+    try:
+        with open(baseline_path(session_id), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    tree = data.get("tree") if isinstance(data, dict) else None
+    if not isinstance(tree, dict):
+        return None
+    return {str(k): (v if isinstance(v, str) else None)
+            for k, v in tree.items()}
+
+
+def session_filter(paths, session_id):
+    """Paths attributable to THIS session: the dirty set minus what was already
+    dirty (byte-identical) at SessionStart. A pre-existing path counts as the
+    session's only when its content CHANGED since (hash differs) — the agent
+    cannot hide a modification inside a file that was already dirty. None is
+    stable only for a path that remains genuinely absent; an existing path
+    whose current bytes cannot be hashed is always session-owned. No baseline
+    -> identity (fail-safe)."""
+    baseline = load_tree_baseline(session_id)
+    if baseline is None:
+        return list(paths)
+    out = []
+    for p in paths:
+        if p not in baseline:
+            out.append(p)
+            continue
+        full_path = os.path.join(root(), *p.split("/"))
+        current = file_sha256(full_path)
+        if ((current is None and os.path.lexists(full_path))
+                or current != baseline[p]):
+            out.append(p)
+    return out
+
+
+def prune_tree_baselines(keep=50):
+    """Bound the state dir: keep the `keep` most recent baselines (mtime)."""
+    state_dir = os.path.join(root(), ".gigacode", "state")
+    try:
+        entries = [os.path.join(state_dir, name)
+                   for name in os.listdir(state_dir)
+                   if name.startswith("tree-baseline-") and name.endswith(".json")]
+    except OSError:
+        return
+    if len(entries) <= keep:
+        return
+    entries.sort(key=lambda p: os.path.getmtime(p) if os.path.isfile(p) else 0)
+    for path in entries[:len(entries) - keep]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def stdin_event():

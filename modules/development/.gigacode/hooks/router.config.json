@@ -14,7 +14,7 @@
     },
     {
       "event": "SessionStart",
-      "gates": ["gate_context_inject"]
+      "gates": ["gate_tree_baseline", "gate_context_inject"]
     },
     {
       "event": "SubagentStart",
