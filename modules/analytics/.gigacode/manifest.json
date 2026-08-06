@@ -1,7 +1,7 @@
 {
   "module": "analytics",
   "version": "0.1.0",
-  "generated": "2026-08-06T10:36:11Z",
+  "generated": "2026-08-06T11:29:13Z",
   "files": {
     ".gigacode/agents/code-mapping.md": {
       "sha256": "f605c10a11a4442b5cf17c5bdbbb3647b1f09ebf9f808d902a2ed0391f762c72",
@@ -224,7 +224,7 @@
       "class": "machine"
     },
     "scripts/gigacode_doctor.py": {
-      "sha256": "388db943fc029c4bc66c74948fe5c48d4da0e1340532ef0a9b41f2f639a86534",
+      "sha256": "d48e48608690cbfd7f9ec9387ccba350f91b412a3ab347e7ae67ce5294d07121",
       "class": "machine"
     },
     "scripts/smoke-check.ps1": {
@@ -236,7 +236,7 @@
       "class": "machine"
     },
     "scripts/test_doctor.py": {
-      "sha256": "32489b967e4b2b1ea8b39db8f7799dd0ac707f3ff16609e2b6308bd69c1d9582",
+      "sha256": "915b63157eb5be2524f1d254926eb648b82a44928bfb58da956e83e000f8e035",
       "class": "machine"
     },
     "scripts/test_gates.py": {

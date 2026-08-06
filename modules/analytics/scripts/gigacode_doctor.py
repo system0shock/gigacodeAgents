@@ -37,6 +37,11 @@ JSON_CONFIGS = [
     ".gigacode/hooks/router.config.json",
     ".gigacode/quality-gates.json",
 ]
+# Analytics ships no docs/quality-gates.md schema doc (its shape —
+# final_validators + openspec_validate — differs from the development module's
+# lint/build/test shape), so the structural-fail remediation carries no doc
+# pointer (a broken reference would be worse than none).
+QG_SCHEMA_REM = "исправьте структуру .gigacode/quality-gates.json"
 
 
 def _sha256(path):
@@ -91,6 +96,19 @@ def _which_any(names):
     return None
 
 
+def _qg_section(qg, key):
+    """Return (section, malformed). Absent/None → ({}, False) so callers keep
+    the existing 'пустой' fail for missing sections; a present non-dict value
+    → ({}, True) so the caller emits a clean structural fail (no traceback) for
+    a user-editable quality-gates.json with the wrong shape."""
+    sec = qg.get(key)
+    if sec is None:
+        return {}, False
+    if isinstance(sec, dict):
+        return sec, False
+    return {}, True
+
+
 def installation_checks(manifest):
     checks = []
     files = manifest.get("files", {})
@@ -140,8 +158,10 @@ def installation_checks(manifest):
     # A4: VERSION file readable. .gigacode/VERSION is the installed-target
     # marker (Task 1 dual-write: installer writes <target>/.gigacode/VERSION
     # from the source root VERSION); the source template ships only root
-    # VERSION, so accept either path (installed targets have both).
-    ver, src = None, None
+    # VERSION, so accept either path (installed targets have both). A present
+    # but unreadable VERSION (non-utf-8 / locked) is a clean [fail], not a
+    # traceback.
+    ver, src, fail_msg = None, None, None
     try:
         ver = _read_text(VERSION_PATH).strip()
         src = ".gigacode/VERSION"
@@ -150,12 +170,15 @@ def installation_checks(manifest):
             ver = _read_text(os.path.join(MODULE_ROOT, "VERSION")).strip()
             src = "VERSION"
         except FileNotFoundError:
-            pass
+            fail_msg = "файлы VERSION отсутствуют"
+        except (OSError, UnicodeDecodeError, ValueError):
+            fail_msg = "VERSION не читается"
+    except (OSError, UnicodeDecodeError, ValueError):
+        fail_msg = "VERSION не читается"
     if ver is not None:
         checks.append(_check(f"VERSION: {src}", "ok", ver))
     else:
-        checks.append(_check("VERSION", "fail", "файлы VERSION отсутствуют",
-                             _install_remediation()))
+        checks.append(_check("VERSION", "fail", fail_msg, _install_remediation()))
 
     # A5: toolchain on PATH (shutil.which, no version subprocess)
     py = _which_any(("python3", "python", "py"))
@@ -233,21 +256,29 @@ def workflow_checks(full):
     checks.append(_check("quality-gates: разбор", "ok", "валидный JSON"))
 
     # B2: openspec_validate.command non-empty
-    osc = (qg.get("openspec_validate", {}) or {}).get("command", "")
-    checks.append(_check("quality-gates: openspec_validate.command",
-                         "ok" if osc else "fail",
-                         osc or "пустой",
-                         "заполните openspec_validate.command в .gigacode/quality-gates.json"))
+    osc_sec, osc_malformed = _qg_section(qg, "openspec_validate")
+    if osc_malformed:
+        checks.append(_check("quality-gates: openspec_validate", "fail",
+                             "секция не является объектом", QG_SCHEMA_REM))
+    else:
+        osc = osc_sec.get("command", "")
+        checks.append(_check("quality-gates: openspec_validate.command",
+                             "ok" if osc else "fail",
+                             osc or "пустой",
+                             "заполните openspec_validate.command в .gigacode/quality-gates.json"))
 
     # B3: final_validators is a list (empty validator commands are OK — no warn)
     fv = qg.get("final_validators")
     if isinstance(fv, list):
         checks.append(_check("quality-gates: final_validators", "ok",
                              f"{len(fv)} валидаторов (пустые команды допустимы)"))
+    elif fv is None:
+        checks.append(_check("quality-gates: final_validators", "fail",
+                             "отсутствует",
+                             "укажите final_validators списком в .gigacode/quality-gates.json"))
     else:
         checks.append(_check("quality-gates: final_validators", "fail",
-                             "не список" if fv is not None else "отсутствует",
-                             "укажите final_validators списком в .gigacode/quality-gates.json"))
+                             "не список", QG_SCHEMA_REM))
 
     if full:
         checks.extend(_smoke_check_checks())
@@ -303,7 +334,7 @@ def main(argv):
     if not os.path.isfile(MANIFEST_PATH):
         rem = _install_remediation()
         inst = [_check("манифест установки", "fail",
-                       f"не найден: .gigacode/manifest.json", rem)]
+                       "не найден: .gigacode/manifest.json", rem)]
         wf = [_check("workflow", "fail", "пропущен: манифест отсутствует", rem)]
         _emit(json_mode, inst, wf, "unknown")
         return 2

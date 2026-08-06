@@ -206,6 +206,57 @@ def test_json_shape():
         shutil.rmtree(fix, ignore_errors=True)
 
 
+def test_malformed_qg_section():
+    """A non-dict openspec_validate section and a non-list final_validators
+    must produce clean [fail] lines naming the keys, never a traceback
+    (quality-gates.json is user-editable)."""
+    fix = build_fixture()
+    try:
+        bad = dict(QG_DEMO)
+        bad["openspec_validate"] = "openspec validate"
+        bad["final_validators"] = "not a list"
+        _write(fix, ".gigacode/quality-gates.json",
+               json.dumps(bad, ensure_ascii=False).encode("utf-8"))
+        rc, out, err = run_doctor(fix, "--json")
+        check("malformed-qg exit 1", rc == 1, f"rc={rc} stdout={out} err={err}")
+        check("malformed-qg no traceback", "Traceback" not in (out + err), out + err)
+        report = json.loads(out)
+        check("malformed-qg workflow not ready",
+              report["workflow"]["ready"] is False, report)
+        osc = [c for c in report["workflow"]["checks"]
+               if c["status"] == "fail" and "openspec_validate" in c["name"]]
+        check("malformed-qg names openspec_validate", len(osc) == 1, osc)
+        fv = [c for c in report["workflow"]["checks"]
+              if c["status"] == "fail" and "final_validators" in c["name"]]
+        check("malformed-qg names final_validators", len(fv) == 1, fv)
+        check("malformed-qg schema remediation",
+              all("структуру" in c["remediation"] for c in osc + fv), osc + fv)
+    finally:
+        shutil.rmtree(fix, ignore_errors=True)
+
+
+def test_version_not_utf8():
+    """A non-utf-8 VERSION must produce a clean [fail] (VERSION не читается),
+    never a UnicodeDecodeError traceback (a machine file may be corrupted in
+    place)."""
+    fix = build_fixture()
+    try:
+        _write(fix, ".gigacode/VERSION", b"\xff\xfe\x80 bad bytes")
+        rc, out, err = run_doctor(fix, "--json")
+        check("version-nonutf8 exit 1", rc == 1, f"rc={rc} stdout={out} err={err}")
+        check("version-nonutf8 no traceback",
+              "Traceback" not in (out + err), out + err)
+        report = json.loads(out)
+        check("version-nonutf8 installation broken",
+              report["installation"]["healthy"] is False, report)
+        hits = [c for c in report["installation"]["checks"]
+                if c["name"] == "VERSION" and c["status"] == "fail"
+                and "не читается" in c["detail"]]
+        check("version-nonutf8 fail named", len(hits) == 1, hits)
+    finally:
+        shutil.rmtree(fix, ignore_errors=True)
+
+
 def test_toolchain_present():
     fix = build_fixture()
     try:
@@ -245,6 +296,7 @@ def test_toolchain_missing():
 def main():
     for fn in (test_healthy, test_tampered_machine_file, test_missing_machine_file,
                test_broken_json_config, test_missing_manifest, test_json_shape,
+               test_malformed_qg_section, test_version_not_utf8,
                test_toolchain_present, test_toolchain_missing):
         fn()
     print(f"\nAll {PASSED} doctor checks passed")
