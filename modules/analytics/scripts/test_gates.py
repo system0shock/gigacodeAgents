@@ -574,6 +574,29 @@ def test_path_relativization():
         check("abs_path_relativized", got == "docs/features/card/x.adoc", got)
 
 
+def test_git_guard_lifecycle():
+    """Task 3: the human-only lifecycle tools (apply_quality_gates.py and
+    gigacode_install.py) must be blocked for the agent BY SCRIPT NAME through
+    wrappers and Windows backslash paths, while the read-only doctor and
+    build_module_map stay allowed."""
+    gate = load_gate("git_guard")
+    check("ggl_apply_block",
+          gate.run({"tool_input": {"command": "python scripts/apply_quality_gates.py --confirm"}})["decision"] == "block")
+    check("ggl_apply_backslash_block",
+          gate.run({"tool_input": {"command": r"py -3 scripts\apply_quality_gates.py --confirm"}})["decision"] == "block")
+    check("ggl_install_wrapped_block",
+          gate.run({"tool_input": {"command": "bash -c \"python scripts/gigacode_install.py update development /tmp/x\""}})["decision"] == "block")
+    check("ggl_install_doctor_block",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_install.py doctor development /tmp/x"}})["decision"] == "block")
+    # read-only doctor + module-map stay agent-runnable
+    check("ggl_doctor_allow",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py"}})["decision"] == "allow")
+    check("ggl_doctor_json_allow",
+          gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py --json"}})["decision"] == "allow")
+    check("ggl_module_map_allow",
+          gate.run({"tool_input": {"command": "python scripts/build_module_map.py"}})["decision"] == "allow")
+
+
 def main():
     test_git_guard()
     test_path_relativization()
@@ -583,6 +606,7 @@ def main():
     test_techdocs()
     test_final_format()
     test_validate_run_output()
+    test_git_guard_lifecycle()
     print(f"All {PASSED} gate checks passed")
 
 

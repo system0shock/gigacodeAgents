@@ -49,6 +49,11 @@ required=(
   ".gigacode/hooks/observer.py"
   ".gigacode/hooks/observer.html"
   "scripts/test_doctor.py"
+  ".gigacode/commands/flow-v3-doctor.md"
+  ".gigacode/commands/flow-v3-setup-gates.md"
+  ".gigacode/commands/flow-v3-apply-gates.md"
+  "scripts/apply_quality_gates.py"
+  "scripts/test_apply_gates.py"
 )
 
 for path in "${required[@]}"; do
@@ -96,6 +101,13 @@ printf '%s' "$config_bypass" | grep -q '"decision": "block"'
 
 ask="$(printf '%s' '{"path":".github/workflows/deploy.yml"}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$ask" | grep -q '"decision": "ask"'
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle" | grep -q '"decision": "block"'
+doctor_allow="$(printf '%s' '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$doctor_allow" | grep -q '"decision": "allow"'
 
 feature="$(printf '%s' '{"prompt":"/develop-feature plan-only payment retry"}' | "$python_cmd" .gigacode/hooks/gates/preflight_check.py)"
 printf '%s' "$feature" | grep -q '"decision": "allow"'
@@ -187,6 +199,7 @@ echo "gate_repro round-trip: red + not-red OK"
 "$python_cmd" scripts/test_observer.py
 "$python_cmd" scripts/test_module_map.py
 "$python_cmd" scripts/test_doctor.py
+"$python_cmd" scripts/test_apply_gates.py
 "$python_cmd" scripts/test_test_dispatch.py
 "$python_cmd" scripts/test_preflight.py
 

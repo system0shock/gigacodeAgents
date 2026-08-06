@@ -275,6 +275,17 @@ def workflow_checks(full):
         return checks
     checks.append(_check("quality-gates: разбор", "ok", "валидный JSON"))
 
+    # B0: quality-gates.json root must be an object (a user-editable file whose
+    # JSON root parses to [] / "x" / 42 would otherwise traceback in the
+    # section accesses below; emit a clean structural fail instead).
+    if not isinstance(qg, dict):
+        checks.append(_check("структура quality-gates.json: корень не объект",
+                             "fail", "корень JSON не является объектом",
+                             QG_SCHEMA_REM))
+        if full:
+            checks.extend(_smoke_check_checks())
+        return checks
+
     # B1: non-empty lint.command, build.command, test.command
     test_sec, test_malformed = _qg_section(qg, "test")
     for field in ("lint", "build", "test"):

@@ -87,6 +87,15 @@ MACHINE_OWNED_LOOSE = re.compile(
 # Mirror of gate_spec_structure.DENY_RE so shell-redirection writes to openspec
 # truth are caught here too (gate_spec_structure only sees WriteFile/Edit).
 OPENSPEC_TRUTH_RE = re.compile(r"(^|/)openspec/(specs|changes/archive)/", re.IGNORECASE)
+# Human-only lifecycle tools: apply_quality_gates.py and gigacode_install.py
+# mutate the installed module / apply config, so the agent must never run them.
+# Matched by basename anywhere in a token (loose, like SELF_PROTECT_LOOSE) so a
+# Windows backslash form that the normalizer folds into a glued token
+# (`scripts\apply_quality_gates.py` -> `scriptsapply_quality_gates.py`) is still
+# caught; gigacode_doctor.py (read-only) and build_module_map.py are NOT matches.
+LIFECYCLE_SCRIPT_RE = re.compile(
+    r"(?:apply_quality_gates|gigacode_install)\.py(?![A-Za-z0-9_.-])",
+    re.IGNORECASE)
 
 # Wrappers that prefix another command (the real command is their tail).
 # `command`/`exec`/`builtin` run their argument as a program, so they are
@@ -904,6 +913,15 @@ def _self_protect_catch_all(prog, leaf):
     return ""
 
 
+def _lifecycle_script(leaf):
+    """Return the human-only lifecycle script basename a leaf invokes, or ''."""
+    for tok in leaf:
+        m = LIFECYCLE_SCRIPT_RE.search(_sq(tok).replace("\\", "/"))
+        if m:
+            return m.group(0)
+    return ""
+
+
 def inspect_command(command):
     """Return (decision, reason) for a shell command: 'block'/'ask'/''."""
     pending_ask = ""
@@ -935,6 +953,10 @@ def inspect_command(command):
                 if SELF_PROTECT_RE.search(ts) or GIT_DIR_RE.search(ts):
                     cwd_prefix = ts.rstrip("/") + "/"
                 break  # only the first path operand is the cd target
+        lifecycle = _lifecycle_script(leaf)
+        if lifecycle:
+            return "block", (f"Blocked '{lifecycle}': a human-only lifecycle tool "
+                             "that must be run outside the agent session.")
         if prog == "git":
             # Aliases/config loaded from env or an include file can't be expanded
             # here — block the (illegitimate) pattern outright.

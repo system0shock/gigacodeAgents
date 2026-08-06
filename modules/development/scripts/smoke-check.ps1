@@ -47,7 +47,12 @@ $required = @(
   "scripts/test_observer.py",
   ".gigacode/hooks/observer.py",
   ".gigacode/hooks/observer.html",
-  "scripts/test_doctor.py"
+  "scripts/test_doctor.py",
+  ".gigacode/commands/flow-v3-doctor.md",
+  ".gigacode/commands/flow-v3-setup-gates.md",
+  ".gigacode/commands/flow-v3-apply-gates.md",
+  "scripts/apply_quality_gates.py",
+  "scripts/test_apply_gates.py"
 )
 
 foreach ($path in $required) {
@@ -108,6 +113,17 @@ if ($selfEdit -notmatch '"decision":\s*"block"') {
 $ask = '{"path":".github/workflows/deploy.yml"}' | python .gigacode/hooks/gates/git_guard.py
 if ($ask -notmatch '"decision":\s*"ask"') {
   throw "git_guard did not ask on protected path"
+}
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+$lifecycle = '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycle -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool"
+}
+$doctorAllow = '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($doctorAllow -notmatch '"decision":\s*"allow"') {
+  throw "git_guard blocked the read-only doctor"
 }
 
 $feature = '{"prompt":"/develop-feature plan-only payment retry"}' | python .gigacode/hooks/gates/preflight_check.py
@@ -300,6 +316,11 @@ if ($LASTEXITCODE -ne 0) {
 python scripts/test_doctor.py
 if ($LASTEXITCODE -ne 0) {
   throw "doctor tests failed"
+}
+
+python scripts/test_apply_gates.py
+if ($LASTEXITCODE -ne 0) {
+  throw "apply-gates tests failed"
 }
 
 # gate_stage_order: a contract-stage write without the intake approval is a hard

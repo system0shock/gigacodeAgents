@@ -30,7 +30,12 @@ $required = @(
   "rules/reverse-analysis.md",
   "rules/branch-naming.md",
   "README.md",
-  "scripts/test_doctor.py"
+  "scripts/test_doctor.py",
+  ".gigacode/commands/flow-v3-doctor.md",
+  ".gigacode/commands/flow-v3-setup-gates.md",
+  ".gigacode/commands/flow-v3-apply-gates.md",
+  "scripts/apply_quality_gates.py",
+  "scripts/test_apply_gates.py"
 )
 
 foreach ($path in $required) {
@@ -106,6 +111,9 @@ if ($LASTEXITCODE -ne 0) { throw "test_module_map.py failed" }
 python scripts/test_doctor.py
 if ($LASTEXITCODE -ne 0) { throw "test_doctor.py failed" }
 
+python scripts/test_apply_gates.py
+if ($LASTEXITCODE -ne 0) { throw "test_apply_gates.py failed" }
+
 $serenaStatus = python scripts/configure_serena.py status
 if ($LASTEXITCODE -ne 0) {
   throw "Serena profile check failed (exit $LASTEXITCODE); no settings were changed. Output: $serenaStatus"
@@ -118,6 +126,17 @@ switch ($serenaStatus) {
 
 python scripts/test_serena_profile.py --allow-enabled-profile
 if ($LASTEXITCODE -ne 0) { throw "test_serena_profile.py failed" }
+
+# Task 3: the human-only lifecycle tool is blocked for the agent; the read-only
+# doctor stays agent-runnable (round-trip through the piped-JSON CLI).
+$lifecycle = '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($lifecycle -notmatch '"decision":\s*"block"') {
+  throw "git_guard did not block the human-only lifecycle tool"
+}
+$doctorAllow = '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | python .gigacode/hooks/gates/git_guard.py
+if ($doctorAllow -notmatch '"decision":\s*"allow"') {
+  throw "git_guard blocked the read-only doctor"
+}
 
 $launcher = '{"tool_name":"Bash","tool_input":{"command":"git reset --hard HEAD"}}' | node .gigacode/hooks/run-hook.cjs --event PreToolUse
 if ($launcher -notmatch '"permissionDecision":\s*"deny"') {

@@ -1,7 +1,7 @@
 {
   "module": "development",
   "version": "0.1.0",
-  "generated": "2026-08-06T11:29:13Z",
+  "generated": "2026-08-06T13:31:08Z",
   "files": {
     ".gigacode/agents/coder.md": {
       "sha256": "41b73089ed1ca3446e4fb98895784199c60f02f57cdbe0d39194c952fb23c485",
@@ -25,6 +25,18 @@
     },
     ".gigacode/commands/fix-bug.md": {
       "sha256": "15f2f250ddc62b121b336b98e89a2c8a4a4bd72da385ce6e136ec3fbe23a1058",
+      "class": "machine"
+    },
+    ".gigacode/commands/flow-v3-apply-gates.md": {
+      "sha256": "328804f20d0ce1bba83a70099060fa577a8622a6387a0012da5c713af96692b8",
+      "class": "machine"
+    },
+    ".gigacode/commands/flow-v3-doctor.md": {
+      "sha256": "3df3583615f41c3a5a16f1cec3fb96b17441d5274025074ee662fed7ed78befc",
+      "class": "machine"
+    },
+    ".gigacode/commands/flow-v3-setup-gates.md": {
+      "sha256": "076021f0fbed7344b174f5ccc801b2d3b0bd56d762de898e80b0305839c35d3d",
       "class": "machine"
     },
     ".gigacode/commands/opsx-apply.toml": {
@@ -116,7 +128,7 @@
       "class": "machine"
     },
     ".gigacode/hooks/gates/git_guard.py": {
-      "sha256": "dfe2c4db195bed493a6132b9e3583f641c6aff9c84581ce57b2621e4ede3ec35",
+      "sha256": "915ec8c10558a2f26351b0b1ea4af24d75c94ad62f604c17cd5bd42c455c326d",
       "class": "machine"
     },
     ".gigacode/hooks/gates/preflight_check.py": {
@@ -299,6 +311,10 @@
       "sha256": "be4ab63f4a2f06c1b11501bfdd49281908d5014f584ddf34db779dd38ef66db2",
       "class": "user"
     },
+    "scripts/apply_quality_gates.py": {
+      "sha256": "b01e123c924fc68e352466d1c499eaf3cade8166583963e4e75c1c4f5931bf3a",
+      "class": "machine"
+    },
     "scripts/build_module_map.py": {
       "sha256": "00a5c6ce5d154eb087edeecd532f60b130b9a8d1da5f25168b8030551746fc8b",
       "class": "machine"
@@ -308,19 +324,23 @@
       "class": "machine"
     },
     "scripts/gigacode_doctor.py": {
-      "sha256": "f33ef0e893ff02dcde7534e65a4b680092d6610d63b350fa7b8af95919907750",
+      "sha256": "3fee9c20cc94b5fec1108669f2e376c205defff1ad44c1e43c382fac08ae92bb",
       "class": "machine"
     },
     "scripts/smoke-check.ps1": {
-      "sha256": "a2e7f31164e14fd5ad6aff6112d68b4a05024d37921d5af898aa61243d3c520e",
+      "sha256": "9bb5fdd2738893419dd1056e43a82dbbfd3d72ca7435abf8ca2b2ce068565bfc",
       "class": "machine"
     },
     "scripts/smoke-check.sh": {
-      "sha256": "c8155914032a56b1f531ed62ec481be8f103e6b05279cca4326a993aa9e49fc5",
+      "sha256": "c075036e5a77135a9230f4bcd2a743185f7e75882e409cba899b6bb7e5b4425d",
       "class": "machine"
     },
     "scripts/spike_checkpoint_yield.py": {
       "sha256": "57978674431a90e657ca810ae056b412e4d6b8af1099d56d72e7a01b7ede1235",
+      "class": "machine"
+    },
+    "scripts/test_apply_gates.py": {
+      "sha256": "e6aacdd88af4ff77686e57f19229189e025b0d05a0ba73f54cf024c8235bcd02",
       "class": "machine"
     },
     "scripts/test_bug_flow.py": {
@@ -332,11 +352,11 @@
       "class": "machine"
     },
     "scripts/test_doctor.py": {
-      "sha256": "7e74e52bf9f14f022b6191eeeb3b5ea41734ccfbad4964a19c2eb26ad644e42d",
+      "sha256": "0e2de20a41208951ff79850f85d6938a438e7da690d628e5cee6795e7e4da2ff",
       "class": "machine"
     },
     "scripts/test_gates.py": {
-      "sha256": "108903a668da67b65b249347e49e7495fea2059bc3717af68efc9d220e6d2a13",
+      "sha256": "07087bd47a061acee5afcd1938f4da8180570a69d3e797a3a212d3bb69534845",
       "class": "machine"
     },
     "scripts/test_integrity.py": {
@@ -364,7 +384,7 @@
       "class": "machine"
     },
     "scripts/test_prompt_consistency.py": {
-      "sha256": "314c6329fb627af2b601fbe7286d2426d6b3e990dbdb3a9b9edcce7ecba08ade",
+      "sha256": "74242608512624fda20c2cb5e22a1865628efe19c48809abbcebeecef821241f",
       "class": "machine"
     },
     "scripts/test_quality_gates.py": {
