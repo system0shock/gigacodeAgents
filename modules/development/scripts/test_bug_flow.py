@@ -425,7 +425,7 @@ def main():
         "docs/development/b0/repro-request.json": PROD_REQ,
         "src/main/java/CartService.java": "class CartService {}\n"})
     with root_at(tmp):
-        grepro._active_bug_slugs = lambda: ["b0"]
+        grepro._active_bug_slugs = lambda session_id="": ["b0"]
         grepro.run(stop_event())
         fact = json.load(open(os.path.join(tmp, "docs", "development", "b0", "repro.json")))
         check("grepro_prod_file_rejected", fact["result"] == "error", fact)
