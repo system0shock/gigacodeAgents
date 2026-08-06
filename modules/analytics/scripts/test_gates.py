@@ -596,6 +596,17 @@ def test_git_guard_lifecycle():
           gate.run({"tool_input": {"command": "python -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
     check("ggl_apply_mod_py3_block",
           gate.run({"tool_input": {"command": "python3 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # interpreter switches/flags before `-m` must not bypass the block (live
+    # bypass: python -B -m / python -X utf8 -m / py -3 -m)
+    check("ggl_apply_mod_B_block",
+          gate.run({"tool_input": {"command": "python -B -m scripts.apply_quality_gates --confirm"}})["decision"] == "block")
+    check("ggl_install_mod_py3_block",
+          gate.run({"tool_input": {"command": "py -3 -m scripts.gigacode_install doctor development /tmp/x"}})["decision"] == "block")
+    check("ggl_apply_mod_X_block",
+          gate.run({"tool_input": {"command": "python -X utf8 -m scripts.apply_quality_gates"}})["decision"] == "block")
+    # read-only module-map stays agent-runnable even with a switch before -m
+    check("ggl_module_map_mod_O_allow",
+          gate.run({"tool_input": {"command": "python -O -m scripts.build_module_map"}})["decision"] == "allow")
     # read-only doctor + module-map stay agent-runnable (incl. the -m form)
     check("ggl_doctor_allow",
           gate.run({"tool_input": {"command": "python scripts/gigacode_doctor.py"}})["decision"] == "allow")

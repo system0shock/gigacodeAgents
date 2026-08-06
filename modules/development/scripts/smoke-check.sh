@@ -106,6 +106,8 @@ printf '%s' "$ask" | grep -q '"decision": "ask"'
 # doctor stays agent-runnable (round-trip through the piped-JSON CLI).
 lifecycle="$(printf '%s' '{"tool_input":{"command":"python scripts/apply_quality_gates.py --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$lifecycle" | grep -q '"decision": "block"'
+lifecycle_flagged="$(printf '%s' '{"tool_input":{"command":"python -B -m scripts.apply_quality_gates --confirm"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
+printf '%s' "$lifecycle_flagged" | grep -q '"decision": "block"'
 doctor_allow="$(printf '%s' '{"tool_input":{"command":"python scripts/gigacode_doctor.py"}}' | "$python_cmd" .gigacode/hooks/gates/git_guard.py)"
 printf '%s' "$doctor_allow" | grep -q '"decision": "allow"'
 

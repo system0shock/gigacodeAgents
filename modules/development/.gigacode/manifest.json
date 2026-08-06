@@ -1,7 +1,7 @@
 {
   "module": "development",
   "version": "0.1.0",
-  "generated": "2026-08-06T18:13:57Z",
+  "generated": "2026-08-06T18:29:56Z",
   "files": {
     ".gigacode/agents/coder.md": {
       "sha256": "41b73089ed1ca3446e4fb98895784199c60f02f57cdbe0d39194c952fb23c485",
@@ -128,7 +128,7 @@
       "class": "machine"
     },
     ".gigacode/hooks/gates/git_guard.py": {
-      "sha256": "14fe9a73de9480b24c87a7044adf8892f2e1ea834d334bdb3fdae9c2c9afd1e3",
+      "sha256": "9f555c15ee9119e17b248f2fd0651d74a7ab6951fb787cf2cd1211029fe22f7b",
       "class": "machine"
     },
     ".gigacode/hooks/gates/preflight_check.py": {
@@ -328,11 +328,11 @@
       "class": "machine"
     },
     "scripts/smoke-check.ps1": {
-      "sha256": "ec2a0808fc1d6ba87e2ad072014ea8dafe2a0d77b439883ea3d31ca3678bada1",
+      "sha256": "759dc7c2823c6394e0a06f6d64ee12c648d43e84954dbd6f5bc8e91fcee60e96",
       "class": "machine"
     },
     "scripts/smoke-check.sh": {
-      "sha256": "c075036e5a77135a9230f4bcd2a743185f7e75882e409cba899b6bb7e5b4425d",
+      "sha256": "47617eb3460cc351437ea8e7b8faf45f06da63318affb2ecb5cc1175be35fde3",
       "class": "machine"
     },
     "scripts/spike_checkpoint_yield.py": {
@@ -356,7 +356,7 @@
       "class": "machine"
     },
     "scripts/test_gates.py": {
-      "sha256": "2fbc1c2b61e9ac8f22a8eaa28c5ec4c5100472ded2e0b1415827d8140fbcb82a",
+      "sha256": "2857e9de78e70104668acdaf119190baafd3690b97cc3af8f2ff18589f8242c6",
       "class": "machine"
     },
     "scripts/test_integrity.py": {
