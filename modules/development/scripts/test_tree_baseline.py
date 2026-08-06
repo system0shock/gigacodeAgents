@@ -134,6 +134,81 @@ def test_lib_primitives():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_existing_unhashable_path_invalidates_baseline():
+    """An existing dirty path whose bytes cannot be read must invalidate the
+    entire snapshot. Keeping a None hash would make None == None disappear
+    from every session-scoped Stop trigger."""
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            rel = write_file(tmp, "src/unreadable.kt", "class Locked\n")
+            # Seed the target to prove a failed replacement cannot leave an
+            # older, apparently valid baseline behind for this session id.
+            lib.write_tree_baseline("sess-unreadable")
+            original_hash = lib.file_sha256
+            target = os.path.normcase(os.path.normpath(
+                os.path.join(tmp, *rel.split("/"))))
+            try:
+                def unreadable(path):
+                    if os.path.normcase(os.path.normpath(path)) == target:
+                        return None
+                    return original_hash(path)
+
+                lib.file_sha256 = unreadable
+                lib.write_tree_baseline("sess-unreadable")
+                baseline = lib.load_tree_baseline("sess-unreadable")
+                check("baseline_existing_unhashable_invalidated",
+                      baseline is None, baseline)
+            finally:
+                lib.file_sha256 = original_hash
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_absent_deletion_and_existing_unhashable_filtering():
+    """None is a stable baseline value only while the path is truly absent.
+    A tracked deletion can remain foreign, but a reappeared path belongs to
+    the session even when its current bytes cannot be hashed."""
+    lib = load_gate("_lib")
+    tmp = make_dir()
+    try:
+        with root_at(tmp):
+            git_init(tmp)
+            rel = write_file(tmp, "src/deleted.kt", "class Deleted\n")
+            git_commit_all(tmp)
+            target_path = os.path.join(tmp, *rel.split("/"))
+            os.remove(target_path)
+            lib.write_tree_baseline("sess-deleted")
+            baseline = lib.load_tree_baseline("sess-deleted")
+            check("baseline_tracked_deletion_is_absent",
+                  baseline is not None and baseline.get(rel) is None, baseline)
+            check("filter_untouched_tracked_deletion_stable",
+                  lib.session_filter([rel], "sess-deleted") == [], baseline)
+
+            write_file(tmp, rel, "class Reappeared\n")
+            original_hash = lib.file_sha256
+            target = os.path.normcase(os.path.normpath(target_path))
+            try:
+                def unreadable(path):
+                    if os.path.normcase(os.path.normpath(path)) == target:
+                        return None
+                    return original_hash(path)
+
+                lib.file_sha256 = unreadable
+                filtered = lib.session_filter([rel], "sess-deleted")
+                check("filter_existing_unhashable_is_session_owned",
+                      filtered == [rel], filtered)
+            finally:
+                lib.file_sha256 = original_hash
+            check("filter_reappeared_deletion_is_session_owned",
+                  lib.session_filter([rel], "sess-deleted") == [rel],
+                  lib.session_filter([rel], "sess-deleted"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_nested_repo_paths():
     """Monorepo layout (Codex review #3): the git root is ABOVE the module
     root. git status paths are repo-root-relative, so the lib must rebase them
@@ -724,6 +799,8 @@ def test_context_inject_session_steer():
 
 def main():
     test_lib_primitives()
+    test_existing_unhashable_path_invalidates_baseline()
+    test_absent_deletion_and_existing_unhashable_filtering()
     test_nested_repo_paths()
     test_session_active_slugs()
     test_symlinked_module_root_paths()

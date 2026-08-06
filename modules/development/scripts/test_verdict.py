@@ -144,6 +144,79 @@ def test_pass():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_session_baseline_producer_integration():
+    """Real gate_verdict.run integration: stale slug/code are baselined,
+    current slug/code are session-owned, and a successful mechanical run
+    writes exactly one session-scoped verdict and risk/tree payload."""
+    gate = load_gate("gate_verdict")
+    lib = load_gate("_lib")
+    stage = load_gate("_stage")
+    stale_code = "src/stale/StaleService.kt"
+    current_code = "src/current/CurrentService.kt"
+    root = make_repo(
+        test_exit=0, slug="stale", code_path=stale_code,
+        contract={"scope_globs": ["src/stale/**"], "modules": ["stale"]})
+    try:
+        with root_at(root):
+            session_id = "sess-verdict-integration"
+            lib.write_tree_baseline(session_id)
+
+            current_dir = os.path.join(root, "docs", "development", "current")
+            os.makedirs(current_dir)
+            with open(os.path.join(current_dir, "journal.md"), "w",
+                      encoding="utf-8", newline="") as handle:
+                handle.write("current work\n")
+            with open(os.path.join(current_dir, "intake.json"), "w",
+                      encoding="utf-8") as handle:
+                json.dump({"task_type": "feature", "missing_inputs": []}, handle)
+            with open(os.path.join(current_dir, "contract.json"), "w",
+                      encoding="utf-8") as handle:
+                json.dump({"scope_globs": ["src/current/**"],
+                           "modules": ["current"]}, handle)
+            tasks_dir = os.path.join(root, "openspec", "changes", "current")
+            os.makedirs(tasks_dir)
+            with open(os.path.join(tasks_dir, "tasks.md"), "w",
+                      encoding="utf-8", newline="") as handle:
+                handle.write("# tasks\n")
+            code_path = os.path.join(root, *current_code.split("/"))
+            os.makedirs(os.path.dirname(code_path))
+            with open(code_path, "w", encoding="utf-8", newline="") as handle:
+                handle.write("class CurrentService\n")
+
+            event = stop_event(session_id=session_id)
+            decision = gate.run(event)
+            stale_verdict = verdict_path(root, "stale")
+            current_verdict = verdict_path(root, "current")
+            check("baseline_verdict_producer_allows",
+                  decision == {"decision": "allow"}, decision)
+            check("baseline_verdict_skips_stale_slug",
+                  not os.path.exists(stale_verdict), stale_verdict)
+            check("baseline_verdict_writes_current_slug",
+                  os.path.isfile(current_verdict), current_verdict)
+            verdict = read_verdict(root, "current")
+            expected_tree = {
+                current_code: hashlib.sha256(
+                    b"class CurrentService\n").hexdigest()}
+            check("baseline_verdict_mechanical_pass",
+                  verdict.get("result") == "pass", verdict)
+            check("baseline_verdict_exact_session_tree",
+                  verdict.get("tree") == expected_tree, verdict.get("tree"))
+            risk = verdict.get("risk") or {}
+            check("baseline_verdict_session_scope_count",
+                  risk.get("scope_diff_files") == 1, risk)
+            check("baseline_verdict_session_module_count",
+                  risk.get("modules_touched") == 1, risk)
+            check("baseline_verdict_session_oos_count",
+                  risk.get("out_of_contract_files") == 0, risk)
+            fresh, label = stage.predicate_holds(
+                {"type": "verdict_pass",
+                 "artifact": "docs/development/<slug>/verdict.json"},
+                "current", {})
+            check("baseline_verdict_foreign_dirt_not_stale", fresh, label)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_verdict_no_code_skips():
     """No changed code files -> gate skips production entirely (guard 9aacf8d):
     running tests against an unchanged tree and recording pass would self-grant
@@ -396,6 +469,7 @@ def test_budget_seeded_dropped():
 
 def main():
     test_pass()
+    test_session_baseline_producer_integration()
     test_verdict_no_code_skips()
     test_fail()
     test_no_production()

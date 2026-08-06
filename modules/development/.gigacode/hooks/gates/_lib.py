@@ -546,17 +546,41 @@ def baseline_path(session_id):
                         "tree-baseline-" + safe + ".json")
 
 
+def _invalidate_tree_baseline(target):
+    """Best-effort invalidation of a session baseline. Removing the file is
+    preferred; if that fails, clobber its payload so load_tree_baseline()
+    rejects it instead of trusting an older snapshot."""
+    try:
+        os.remove(target)
+        return
+    except FileNotFoundError:
+        return
+    except OSError:
+        pass
+    try:
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+    except OSError:
+        pass
+
+
 def write_tree_baseline(session_id):
     """Snapshot the dirty tree BEFORE the session's first agent action:
-    path -> sha256 of the worktree file (None when unreadable). Written only by
-    gate_tree_baseline at SessionStart. Fail-open: any trouble only means the
-    session falls back to full-tree enforcement (today's behavior)."""
+    path -> sha256, or None only when the path is genuinely absent (for
+    example, a tracked deletion). An existing path that cannot be hashed
+    invalidates the whole snapshot so Stop falls back to full-tree
+    enforcement. Written only by gate_tree_baseline at SessionStart."""
     if not session_id or str(session_id) == "default":
         return
+    target = baseline_path(session_id)
     tree = {}
     for path in git_changed_paths():
-        tree[path] = file_sha256(os.path.join(root(), *path.split("/")))
-    target = baseline_path(session_id)
+        full_path = os.path.join(root(), *path.split("/"))
+        digest = file_sha256(full_path)
+        if digest is None and os.path.lexists(full_path):
+            _invalidate_tree_baseline(target)
+            return
+        tree[path] = digest
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         tmp = target + ".tmp"
@@ -590,8 +614,10 @@ def session_filter(paths, session_id):
     """Paths attributable to THIS session: the dirty set minus what was already
     dirty (byte-identical) at SessionStart. A pre-existing path counts as the
     session's only when its content CHANGED since (hash differs) — the agent
-    cannot hide a modification inside a file that was already dirty. No
-    baseline -> identity (fail-safe)."""
+    cannot hide a modification inside a file that was already dirty. None is
+    stable only for a path that remains genuinely absent; an existing path
+    whose current bytes cannot be hashed is always session-owned. No baseline
+    -> identity (fail-safe)."""
     baseline = load_tree_baseline(session_id)
     if baseline is None:
         return list(paths)
@@ -600,8 +626,10 @@ def session_filter(paths, session_id):
         if p not in baseline:
             out.append(p)
             continue
-        current = file_sha256(os.path.join(root(), *p.split("/")))
-        if current != baseline[p]:
+        full_path = os.path.join(root(), *p.split("/"))
+        current = file_sha256(full_path)
+        if ((current is None and os.path.lexists(full_path))
+                or current != baseline[p]):
             out.append(p)
     return out
 
