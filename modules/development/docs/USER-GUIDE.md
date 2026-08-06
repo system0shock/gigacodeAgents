@@ -98,7 +98,7 @@ python scripts/gigacode_install.py install development <путь-к-проект
 
 Инсталлятор спросит подтверждение (или передайте `--yes`). Он сам разбирает
 файлы модуля (machine / user / merge), кладёт их в целевой проект и пишет
-`.gigacode/manifest.json`: пользовательские файлы (`quality-gates.json`,
+`.gigacode/manifest.json`: пользовательские файлы (`.gigacode/quality-gates.json`,
 `rules/code-style.md`, `rules/testing.md`, `rules/git-safety.md`,
 `.serena/project.yml`, `AGENTS.md`) устанавливаются только если их ещё нет,
 `.gitignore` объединяется без дублей, временные каталоги (`.pytest_cache`,
