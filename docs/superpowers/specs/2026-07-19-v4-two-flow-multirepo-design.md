@@ -1,7 +1,9 @@
-# V4: два флоу, multi-repo control plane и сквозной lifecycle фичи
+# V4: два флоу, два режима запуска, multi-repo control plane и сквозной lifecycle фичи
 
 **Статус:** draft for team review
 **Дата:** 2026-07-19
+**Обновлено:** 2026-08-21 — режимы запуска `full`/`express` и переключение по
+модели Comet (Native/Classic)
 **Ветка проектирования:** `V4/design`
 **Область:** целевая архитектура и декомпозиция программы V4; не implementation plan
 
@@ -28,7 +30,9 @@ superproject:
 ```text
 master-repo/
 ├── .gigacode/                   # control plane V4
+│   └── current-change.json      # текущий change и его режим для hook router
 ├── repositories.yaml            # реестр submodules и quality profiles
+├── flow.yaml                    # режимы запуска и default entry
 ├── work/<change-id>/             # runtime-состояние сквозной фичи
 ├── frontend/                     # git submodule
 ├── backend/                      # git submodule
@@ -41,9 +45,16 @@ master-repo/
 Superproject не содержит продуктовый код. Он владеет orchestration,
 наблюдаемостью, агрегированными гейтами и согласованным снимком gitlink SHA.
 
+Запуск выполняется в одном из двух независимых режимов: `full` (полный
+двухфлоу lifecycle) или `express` (ускоренный development-путь для малых
+изменений). Переключение режимов — configuration-driven: единая точка входа
+читает только `flow.yaml` и детерминированно форвардит в выбранный режим, не
+угадывая по размеру задачи; модель заимствована у переключения Native/Classic
+в Comet (§7).
+
 Один OpenSpec change может затрагивать несколько репозиториев и выполняться в
 нескольких сессиях несколькими разработчиками. Точный runtime-контракт
-распределения work items оставлен открытым решением OQ-01 (§15).
+распределения work items оставлен открытым решением OQ-01 (§16).
 
 ## 2. Цели
 
@@ -65,6 +76,8 @@ V4 должен:
 11. Поддержать локальные звуковые уведомления о значимых событиях.
 12. Автоматизировать безопасные ветки, этапные коммиты и PR без auto-merge.
 13. Актуализировать бизнес-документацию по фактической реализации до delivery.
+14. Дать два независимых режима запуска (`full`/`express`) с детерминированным
+    configuration-driven переключением, единой точкой входа и resume probe.
 
 ## 3. Не-цели V4 MVP
 
@@ -76,6 +89,10 @@ V4 должен:
 - Установка MCP-серверов, хранение токенов или секретов в шаблоне.
 - Распределённая транзакция merge между Git-репозиториями. Согласованность
   достигается проверяемыми SHA, зависимостями PR и финальным gitlink snapshot.
+- Автоматическое переключение или «апгрейд» режима по ходу change: режим
+  выбирается при входе, `express` не превращается в `full` и наоборот.
+- Эвристическое угадывание режима по размеру задачи, числу репозиториев или
+  длине описания.
 
 ## 4. Принципы
 
@@ -123,6 +140,12 @@ OpenSpec change. Правка одобренных требований инва
 
 Бизнес-документация сверяется с фактическим code PR. Изменение code tree после
 сверки делает documentation verdict устаревшим.
+
+### P8. Режим запуска детерминирован
+
+Режим (`full`/`express`) задаётся конфигурацией и явным выбором при входе, а не
+выводится из эвристик. Единая точка входа форвардит детерминированно; смешение
+состояний, артефактов и каталогов двух режимов запрещено.
 
 ## 5. Почему выбран один repo-local OpenSpec project
 
@@ -179,6 +202,7 @@ repositories:
 
 `work/<change-id>/manifest.json` связывает:
 
+- режим запуска (`full`/`express`);
 - версию OpenSpec change;
 - approval requirements;
 - baseline и текущие SHA submodules;
@@ -198,7 +222,104 @@ Superproject commit фиксирует точные submodule commits. Любо�
 рабочего submodule допустим только для read-only preflight; production commit из
 detached HEAD запрещён.
 
-## 7. Целевой lifecycle
+## 7. Режимы запуска и переключение
+
+V4 предоставляет два независимых режима запуска. Режим определяет, какой
+lifecycle применяется к change, и фиксируется при входе. Режимы — не «лёгкий»
+и «тяжёлый» уровни одного процесса и не апгрейдятся друг в друга: это два
+независимых маршрута с собственными входами, состоянием и артефактами при
+общих config, status, gate contract (§15), dashboard (§11) и event log.
+
+Механизм переключения моделирует фичу Comet Native/Classic: shared entry,
+`default_workflow` в конфигурации проекта, permanent entries, resume-probe и
+hook router, маршрутизирующий каждую запись в guard ровно одного workflow.
+
+### 7.1 Два режима
+
+**`full` — полный двухфлоу-режим.** Применяется lifecycle §8 целиком:
+preflight → Analytics intake → G0 → Development → delivery → archive.
+Обязателен для изменений ожидаемого поведения, новых capability и cross-repo
+фич.
+
+**`express` — ускоренный development-режим.** Development-only путь для малых,
+понятных изменений, без Analytics-фаз и G0. Вход — через current spec без
+OpenSpec delta либо через минимальный OpenSpec change. Критерии допуска
+(fail-closed, все обязательны):
+
+1. Изменение не меняет ожидаемое поведение: bugfix, восстанавливающий уже
+   описанное в `openspec/specs/` поведение, либо ограниченный tweak.
+2. Для bugfix доказан red-fact (воспроизводимый падающий тест).
+3. Один owning repository; cross-repo переводит изменение в `full`.
+4. Scope заморожен по path globs до первой production-записи.
+5. Классификация подтверждена человеком при входе; агент не классифицирует
+   сам себя.
+
+Входной гейт express (аналог G0) проверяет: current spec покрывает поведение,
+red-fact доказан, baseline свежий, классификация подтверждена человеком.
+Пропущенные по режиму Analytics-фазы отображаются в manifest и dashboard как
+`skipped` с причиной `mode=express`, а не исчезают тихо (P4).
+
+Documentation reconciliation в `express` заменяется обязательной
+machine-проверкой «ожидаемое поведение не изменено» и documentation verdict
+`not_affected` с проверяемым обоснованием (red-fact + ссылки на current spec).
+Отсутствие diff само по себе обоснованием не является. Провал проверки —
+эскалация (§7.5). Точные границы режима — OQ-04.
+
+### 7.2 Конфигурация и единая точка входа
+
+Режимы описываются в `flow.yaml` в superproject:
+
+```yaml
+version: 1
+modes: [full, express]
+default_mode: full
+resume_probe: true
+express:
+  max_repositories: 1
+```
+
+Единая точка входа (рабочее имя `/flow`) читает только `flow.yaml` и
+детерминированно форвардит в постоянный вход режима. Она не угадывает режим по
+размеру задачи и не смешивает изменения, состояние и каталоги режимов. Каждый
+режим имеет постоянный вход; `/flow` — только router, и resume всегда идёт
+через постоянный вход режима.
+
+Инициализация control plane поддерживает `--mode full|express|both`; `both`
+ставит два независимых входа, сохраняя `default_mode`. Новые проекты по
+умолчанию получают `full`.
+
+### 7.3 Независимость режимов и ownership routing
+
+- Каждый режим имеет собственные state-схемы, артефакты и guards; `full` не
+  требует артефактов `express` и наоборот.
+- Hook router один. `.gigacode/current-change.json` фиксирует текущий change и
+  его режим; каждая запись маршрутизируется ровно в один guard текущего
+  режима.
+- Отсутствующий, устаревший или неоднозначный выбор останавливает resume и
+  запись до явного выбора вместо угадывания.
+- `manifest.json` фиксирует `mode`; status и dashboard показывают configured
+  default entry и раздельные секции `full`/`express`.
+
+### 7.4 Resume probe
+
+Resume probe — read-only: резолвит режим из `flow.yaml`, инспектирует только
+его сторону и возвращает `auto_resume`, `ask_user`, `out_of_scope` или `none`,
+маршрутизируя продолжение в постоянный вход режима. Сломанный `flow.yaml`
+останавливает восстановление вместо fallback или сканирования другого режима.
+
+### 7.5 Инварианты переключения
+
+- Режим фиксируется при входе и неизменяем после первой production-записи.
+- Ошибка выбора исправляется повторным входом через нужный режим, пока не
+  созданы production-артефакты.
+- Express не апгрейдится в full: при нарушении критериев §7.1 (изменение
+  ожидаемого поведения, multi-repo, отсутствие red-fact) production-write
+  блокируется; change закрывается со статусом `escalated`, а работа
+  продолжается в новом full change со ссылкой на него. Состояние не мигрирует
+  тихо.
+- Full не даунгрейдится в express.
+
+## 8. Целевой lifecycle
 
 ```text
 0. Workspace preflight
@@ -226,7 +347,11 @@ detached HEAD запрещён.
 10. Child merges → OpenSpec archive → final superproject snapshot/PR
 ```
 
-### 7.1 Workspace preflight
+Диаграмма описывает режим `full`. Режим `express` (§7) использует сокращённый
+путь: preflight → express intake → implementation loop → acceptance pipeline →
+delivery/archive, без Analytics-фаз и G0.
+
+### 8.1 Workspace preflight
 
 До intake проверяются:
 
@@ -247,7 +372,7 @@ repository + commit/tree SHA + toolchain fingerprint + build profile hash
 Кеш — оптимизация, а не самоутверждение: запись подписывается machine producer,
 имеет TTL/policy и инвалидируется при изменении любого элемента tuple.
 
-### 7.2 Analytics Flow: prepare
+### 8.2 Analytics Flow: prepare
 
 Analytics Flow имеет режим подготовки change:
 
@@ -266,7 +391,7 @@ Analytics Flow имеет режим подготовки change:
 Reverse-analysis — опция внутри Analytics Flow, а не отдельный competing
 lifecycle.
 
-### 7.3 G0: вход в Development Flow
+### 8.3 G0: вход в Development Flow
 
 G0 fail-closed проверяет результат, а не наличие файлов:
 
@@ -278,10 +403,11 @@ G0 fail-closed проверяет результат, а не наличие ф�
 - нет незаявленного gitlink drift.
 
 Bugfix, восстанавливающий уже описанное поведение, может входить напрямую через
-существующий current spec и доказанный red-fact. Изменение ожидаемого поведения
-всегда требует OpenSpec change.
+существующий current spec и доказанный red-fact — это вход в режиме `express`
+(§7). Изменение ожидаемого поведения всегда требует OpenSpec change и режима
+`full`.
 
-### 7.4 Development contract
+### 8.4 Development contract
 
 Development Flow:
 
@@ -295,7 +421,7 @@ Development Flow:
 задач определится после OQ-01. Независимо от решения, два исполнителя не могут
 одновременно владеть записью одного enforcement-артефакта.
 
-### 7.5 Implementation loop
+### 8.5 Implementation loop
 
 Минимальная единица цикла — связная task group в одном owning repository:
 
@@ -318,7 +444,7 @@ acceptance pipeline.
 item ID. Агент не делает force-push, auto-merge или переписывание опубликованной
 истории.
 
-### 7.6 Test and acceptance pipeline
+### 8.6 Test and acceptance pipeline
 
 Перед code PR готовностью выполняется фиксированный порядок:
 
@@ -346,7 +472,7 @@ TUI-команда настройки свежего проекта должна
 - сохранить versioned quality profile;
 - не писать `verdict.json` во время конфигурации.
 
-### 7.7 Human test workaround
+### 8.7 Human test workaround
 
 При сломанной тестовой инфраструктуре человек может установить ограниченные
 flags. Результат называется `overridden`, а не `pass`.
@@ -364,7 +490,7 @@ Override содержит:
 Агент не может создавать, продлевать или расширять override. Изменение code tree
 инвалидирует override, если политика явно не разрешает более широкий scope.
 
-### 7.8 Analytics Flow: documentation reconciliation
+### 8.8 Analytics Flow: documentation reconciliation
 
 Analytics Flow имеет второй режим, запускаемый после открытия стабильного code
 PR и до разрешения final delivery:
@@ -400,7 +526,7 @@ PR и до разрешения final delivery:
 
 Физическое размещение всех классов бизнес-документации остаётся OQ-02.
 
-### 7.9 Delivery and archive
+### 8.9 Delivery and archive
 
 Delivery открывается, когда:
 
@@ -414,9 +540,11 @@ Delivery открывается, когда:
 После merge child PR выполняется финальная проверка tree equivalence. Затем
 OpenSpec change архивируется в specs repo, а superproject фиксирует финальные
 gitlink SHA. Parent PR не заменяет code review child PR; он показывает и
-гейтит согласованный cross-repo snapshot.
+гейтит согласованный cross-repo snapshot. Для `express` вместо documentation
+reconciliation принимается machine-проверка «ожидаемое поведение не изменено»
+(§7.1); archive фиксирует `mode` в manifest.
 
-## 8. Архитектурные стандарты
+## 9. Архитектурные стандарты
 
 Архитектурные стандарты представлены двумя слоями:
 
@@ -432,7 +560,7 @@ policy `advisory` или `ask`. Fail-closed enforcement включается п�
 Каждый finding должен ссылаться на стабильный standard/rule ID, affected path и
 evidence. Human exception использует общий override contract.
 
-## 9. СПРУТ MCP
+## 10. СПРУТ MCP
 
 СПРУТ подключается через adapter, чтобы lifecycle не зависел от конкретного MCP
 tool name или payload:
@@ -451,7 +579,7 @@ discover → invoke → normalize findings → persist evidence → policy decis
 Точный protocol, семантика проверок и identifiers СПРУТ остаются OQ-03. До его
 закрытия нельзя обещать конкретный enforcement beyond adapter contract.
 
-## 10. Dashboard и event model
+## 11. Dashboard и event model
 
 V4 использует один dashboard engine с тремя проекциями:
 
@@ -462,6 +590,9 @@ V4 использует один dashboard engine с тремя проекция
 - **Feature:** сквозной cross-repo lifecycle, dependencies, aggregate verdict и
   parent PR.
 
+Status и dashboard показывают configured default entry из `flow.yaml` и
+раздельные секции по режимам `full`/`express`, не смешивая их (§7.3).
+
 Источник — append-only event log плюс machine-owned snapshots. Минимальный event
 envelope:
 
@@ -471,6 +602,7 @@ envelope:
   "event_id": "...",
   "timestamp": "...",
   "change_id": "payment-retry",
+  "mode": "full",
   "session_id": "...",
   "actor": "...",
   "repository": "backend",
@@ -484,7 +616,7 @@ Dashboard read-only, перестраиваем и fail-open относител�
 показывает `pass`, `fail`, `skipped`, `overridden`, `stale` и `pending`, не
 схлопывая их в зелёный/красный бинарный статус.
 
-## 11. Память и session handoff
+## 12. Память и session handoff
 
 Память делится на уровни:
 
@@ -504,7 +636,7 @@ Resume начинается с compact handoff и актуальных hashes, �
 журналов или chat history. Derived memory имеет source references и может быть
 перестроена.
 
-## 12. Звуковые уведомления
+## 13. Звуковые уведомления
 
 Sound notifier — локальный opt-in subscriber на события, а не часть gate path.
 События MVP:
@@ -518,7 +650,7 @@ Sound notifier — локальный opt-in subscriber на события, а 
 Обязательны cooldown, дедупликация, quiet hours и возможность отключения по
 event type. Потеря звука не изменяет состояние флоу.
 
-## 13. Git automation и ветвление
+## 14. Git automation и ветвление
 
 До следующей смены версии новые рабочие ветки используют prefix `V4/`.
 Ветка с точным именем `V4` не создаётся, потому что Git ref `V4` конфликтует с
@@ -547,7 +679,7 @@ Automation должна:
 
 Детальная гранулярность веток и commits зависит от OQ-01.
 
-## 14. Gate result contract
+## 15. Gate result contract
 
 Все новые гейты нормализуются к контракту:
 
@@ -558,6 +690,7 @@ Automation должна:
   "status": "pass",
   "inputs": {
     "repository": "backend",
+    "mode": "full",
     "tree": "...",
     "config": "..."
   },
@@ -585,7 +718,7 @@ Policy:
 - `conditional` — required при выполнении детерминированного condition;
 - `advisory` — findings видимы, но не блокируют.
 
-## 15. Decision register
+## 16. Decision register
 
 ### OQ-01. Multi-session execution одной спеки
 
@@ -625,7 +758,17 @@ freshness и failure semantics.
 До решения реализуем только общий external-gate adapter contract; СПРУТ нельзя
 объявлять fail-closed production gate без проверяемого нормализатора.
 
-## 16. Обработка ошибок и восстановление
+### OQ-04. Границы express-режима
+
+**Статус:** open; требуется обсуждение команды.
+**Вопрос:** допустим ли `express` за пределами bugfix (tweak, config-only,
+docs-only изменения), какова точная семантика статуса `escalated` и как
+express-изменения участвуют в multi-session execution (связь с OQ-01).
+
+До решения `express` разрешён только в пределах критериев §7.1; расширение
+перечня требует отдельного design review.
+
+## 17. Обработка ошибок и восстановление
 
 - Сломанный или отсутствующий submodule → preflight fail с точной repair
   command; автоматическое изменение remote запрещено.
@@ -640,8 +783,15 @@ freshness и failure semantics.
   partial state.
 - Повреждённый machine-owned артефакт считается invalid, а не отсутствующим
   advisory.
+- Сломанный `flow.yaml` → resume probe останавливает восстановление; fallback
+  на другой режим или сканирование чужого состояния запрещены.
+- Нарушение express-критериев после начала implementation → production-write
+  блокируется, change закрывается `escalated`, работа продолжается в новом
+  full change (§7.5).
+- Запись без определённого change/mode ownership → блокируется до явного
+  выбора, режим не угадывается.
 
-## 17. Verification strategy для реализации V4
+## 18. Verification strategy для реализации V4
 
 Каждый трек обязан иметь:
 
@@ -668,8 +818,13 @@ freshness и failure semantics.
    `pass`.
 7. Required СПРУТ недоступен — delivery закрыт; optional — видимый `skipped`.
 8. Сессия завершается и новая сессия корректно восстанавливает состояние.
+9. Express-изменение нарушает критерии после начала implementation —
+   production-write блокируется, change закрывается `escalated`, новый full
+   change стартует с чистой историей.
+10. Resume probe маршрутизирует продолжение в корректный режим; сломанный
+    `flow.yaml` останавливает восстановление без fallback.
 
-## 18. Декомпозиция roadmap
+## 19. Декомпозиция roadmap
 
 V4 — программа из независимых, но упорядоченных design/implementation tracks.
 Каждый track после одобрения этой umbrella spec получает отдельную spec и plan.
@@ -680,7 +835,8 @@ V4 — программа из независимых, но упорядочен
 - submodule integrity/preflight;
 - feature manifest;
 - gate result contract;
-- базовый event envelope.
+- базовый event envelope;
+- `flow.yaml` и current-change ownership pointer.
 
 ### Track B. Build/test reliability
 
@@ -721,7 +877,16 @@ V4 — программа из независимых, но упорядочен
 - final gitlink snapshot;
 - детализация после OQ-01.
 
-## 19. Рекомендуемый MVP
+### Track G. Режимы запуска
+
+- schema и validation `flow.yaml`;
+- единая точка входа и детерминированный routing;
+- express intake, критерии, входной гейт и escalation;
+- resume probe;
+- раздельные status/dashboard секции режимов;
+- границы после OQ-04.
+
+## 20. Рекомендуемый MVP
 
 MVP должен доказать надёжный вертикальный путь:
 
@@ -742,26 +907,32 @@ multi-repo preflight
 может быть advisory; СПРУТ подключается conditional; звуки и полная PR
 оркестрация идут после доказанного вертикального пути.
 
-## 20. Traceability исходных требований
+Вертикальный путь MVP проходит в режиме `full` при `default_mode: full`;
+`express` добавляется после доказанного пути, при этом `flow.yaml`, единая
+точка входа и resume probe проектируются сразу на два режима, чтобы
+переключение не стало retrofit.
+
+## 21. Traceability исходных требований
 
 | Исходное пожелание | Решение V4 | Раздел / track |
 |---|---|---|
-| Скиллы по архитектурным стандартам и acceptance gate | Skill layer + policy-driven gate; advisory/ask в MVP, постепенный fail-closed | §8, Track D |
-| Smoke до intake | Multi-repo workspace preflight и baseline build cache по SHA/config/toolchain | §7.1, Tracks A–B |
-| Компиляция каждого изменённого Maven-модуля | Module-aware compile после связной task group, с reactor dependencies | §7.5, Track B |
-| Ручные test flags/workaround | Human-owned scoped override со статусом `overridden`, expiry и audit | §7.7, Track B |
-| Smoke корректности test runner | Проверка реального test count/report; `0 tests` не является успехом | §7.6, Track B |
-| TUI настройки тестов свежего проекта | Discovery, dry-run, known-test proof и versioned quality profile | §7.6, Track B |
-| СПРУТ MCP и enforcement | External-gate adapter + conditional/required policy; protocol — OQ-03 | §9, Track D |
-| Clean и compile targets до тестов | Фиксированный финальный `clean → compile → smoke → tests` | §7.6, Track B |
-| Dashboard в аналитике и разработке | Один engine, Analytics/Development/Feature projections | §10, Track E |
-| Доработка памяти и Serena | Project/Feature/Handoff memory, Serena с `rg` fallback | §11, Track E |
-| Звуковые уведомления | Opt-in event subscriber с cooldown/dedup/quiet hours | §12, Track E |
-| Регулярные commits по Tasks | Commit после проверяемой task group; точная multi-dev гранулярность — OQ-01 | §§7.5, 13, Track F |
-| Автосоздание веток и PR | Child branches/PR + parent gitlink PR, без auto-merge | §13, Track F |
-| Актуализация бизнес-документации | Analytics reconciliation после стабильного code PR, freshness gate до delivery | §7.8, Track C |
+| Скиллы по архитектурным стандартам и acceptance gate | Skill layer + policy-driven gate; advisory/ask в MVP, постепенный fail-closed | §9, Track D |
+| Smoke до intake | Multi-repo workspace preflight и baseline build cache по SHA/config/toolchain | §8.1, Tracks A–B |
+| Компиляция каждого изменённого Maven-модуля | Module-aware compile после связной task group, с reactor dependencies | §8.5, Track B |
+| Ручные test flags/workaround | Human-owned scoped override со статусом `overridden`, expiry и audit | §8.7, Track B |
+| Smoke корректности test runner | Проверка реального test count/report; `0 tests` не является успехом | §8.6, Track B |
+| TUI настройки тестов свежего проекта | Discovery, dry-run, known-test proof и versioned quality profile | §8.6, Track B |
+| СПРУТ MCP и enforcement | External-gate adapter + conditional/required policy; protocol — OQ-03 | §10, Track D |
+| Clean и compile targets до тестов | Фиксированный финальный `clean → compile → smoke → tests` | §8.6, Track B |
+| Dashboard в аналитике и разработке | Один engine, Analytics/Development/Feature projections | §11, Track E |
+| Доработка памяти и Serena | Project/Feature/Handoff memory, Serena с `rg` fallback | §12, Track E |
+| Звуковые уведомления | Opt-in event subscriber с cooldown/dedup/quiet hours | §13, Track E |
+| Регулярные commits по Tasks | Commit после проверяемой task group; точная multi-dev гранулярность — OQ-01 | §§8.5, 14, Track F |
+| Автосоздание веток и PR | Child branches/PR + parent gitlink PR, без auto-merge | §14, Track F |
+| Актуализация бизнес-документации | Analytics reconciliation после стабильного code PR, freshness gate до delivery | §8.8, Track C |
+| Переключение режима запуска (референс: Comet Native/Classic) | Два независимых режима `full`/`express`, `flow.yaml`, единая точка входа, resume probe, escalation без auto-upgrade | §7, Track G |
 
-## 21. Критерии одобрения design-spec
+## 22. Критерии одобрения design-spec
 
 Design готов к декомпозиции на implementation plans, когда команда:
 
@@ -769,10 +940,12 @@ Design готов к декомпозиции на implementation plans, ког�
 2. подтверждает superproject как control plane и gitlink snapshot;
 3. принимает lifecycle с documentation reconciliation до delivery;
 4. принимает gate statuses и human override semantics;
-5. выбирает решение OQ-01 либо явно откладывает Git Track F;
-6. проводит inventory для OQ-02;
-7. предоставляет контракт СПРУТ для OQ-03 либо оставляет интеграцию conditional;
-8. утверждает границы MVP и порядок tracks.
+5. подтверждает два режима запуска, критерии `express` и semantics escalation
+   без auto-upgrade; границы режима — OQ-04;
+6. выбирает решение OQ-01 либо явно откладывает Git Track F;
+7. проводит inventory для OQ-02;
+8. предоставляет контракт СПРУТ для OQ-03 либо оставляет интеграцию conditional;
+9. утверждает границы MVP и порядок tracks.
 
 До этого документа не следует создавать единый монолитный implementation plan
 на всю V4: каждый track должен пройти собственный design/plan/review цикл.
